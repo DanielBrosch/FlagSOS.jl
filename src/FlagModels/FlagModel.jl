@@ -179,9 +179,9 @@ function addLasserreBlock!(
     lM = LasserreModel{T,N,D}(m)
     push!(m.subModels, lM)
 
-    @show Int(floor(maxVertices / 2)), Int.(floor.(maxEdges / 2))
+    # @show Int(floor(maxVertices / 2)), Int.(floor.(maxEdges / 2))
     Fs = generateAll(T, Int(floor(maxVertices / 2)), Int.(floor.(maxEdges / 2)))
-    display(Fs)
+    # display(Fs)
     for F in Fs
         if isAllowed(m, F)
             addFlag!(lM, F)
@@ -273,12 +273,12 @@ function addInequality_Razborov!(
     types = type.(keys(gl.coeff))
     @assert allequal(types)
     t = types[1]
-    @show t
+    # @show t
     # @assert allequal(size(G) for G in keys(gl.coeff))
     k = maximum(size(G) for G in keys(gl.coeff))
 
     rM = RazborovModel{PartiallyLabeledFlag{InducedFlag{T,UpToIso}},N,D}(m)
-    @show lvl - (k - size(t))
+    # @show lvl - (k - size(t))
     computeRazborovBasis!(rM, lvl - (k - size(t)), t; needsSlacks=true)
 
     # global test = rM
@@ -332,10 +332,10 @@ function addInequality_Lasserre!(
 
     lM = LasserreModel{PartiallyLabeledFlag{T},N,D}(m)
 
-    @show genMaxEdges
-    @show maxVertices
-    @show genMaxVertices
-    @show size(g), size(gl)
+    # @show genMaxEdges
+    # @show maxVertices
+    # @show genMaxVertices
+    # @show size(g), size(gl)
 
     Fs = generateAll(
         PartiallyLabeledFlag{T},
@@ -343,10 +343,10 @@ function addInequality_Lasserre!(
         [numLabels(gl), genMaxEdges],
     )
 
-    display(Fs)
+    # display(Fs)
 
     Fs = filter(x -> x.n == numLabels(gl), Fs)
-    display(Fs)
+    # display(Fs)
 
     for F in Fs
         if isAllowed(m, F)
@@ -374,9 +374,9 @@ function addEquality!(
 
     qM = EqualityModule{T,PartiallyLabeledFlag{T},N,D}(gl, 0; parent=m)
 
-    @show PartiallyLabeledFlag{T},
-    genMaxVertices + numLabels(gl),
-    [numLabels(gl), genMaxEdges]
+    # @show PartiallyLabeledFlag{T},
+    # genMaxVertices + numLabels(gl),
+    # [numLabels(gl), genMaxEdges]
     Fs = generateAll(
         PartiallyLabeledFlag{T},
         genMaxVertices + numLabels(gl),
@@ -603,8 +603,8 @@ function buildJuMPModel(
 
         for (G, c) in objective.coeff
             if !iszero(c) && !haskey(variables, G) && isAllowed(m, G)
-                @show G, c
-                @show labelCanonically(G)
+                # @show G, c
+                # @show labelCanonically(G)
                 error(
                     "Not all Flags in the objective appear in the model! Add more generators.",
                 )

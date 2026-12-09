@@ -444,7 +444,7 @@ function quotient(Fs::Vector{T}, isAllowed=(f) -> true) where {T<:Flag,UpToIso}
     ek = 1 * T()
     for newVerts in 1:n
         ek = ek * oneVert
-        @error "Better to do vertex by vertex, filter by allowed every time"
+        # @error "Better to do vertex by vertex, filter by allowed every time"
         for f in Fs
             size(f) + newVerts > n && continue
             tmp = labelCanonically(ek * f - 1 // 1 * f)

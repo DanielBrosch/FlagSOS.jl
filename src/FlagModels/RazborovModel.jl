@@ -310,7 +310,7 @@ function computeRazborovBasis!(
                 )
 
                 Q = [b.basis' for b in sym_basis]
-                println("$(length(B)) => $([size(q,2) for q in Q])")
+                # println("$(length(B)) => $([size(q,2) for q in Q])")
 
                 M.blockSymmetry[mu] = (
                     pattern=P, gen=newGen, Q=Q, n=maximum(P), fullPattern=P
@@ -980,7 +980,7 @@ function computeUnreducedRazborovBasis(
             end
         end
     end
-    @show keys(razborovBasis)
+    # @show keys(razborovBasis)
     return razborovBasis
 end
 
@@ -996,7 +996,7 @@ function roundResults(
 
     for (mu, b) in blocks
         if mu isa String
-            @show mu, b
+            # @show mu, b
             # ex[mu] = rationalize(BigInt, value(b); tol=prec)#; digits = digits)
             ex[mu] = roundDen(value(b))
         else

@@ -82,6 +82,15 @@ struct SpechtFlag{T<:Flag}
     freePos::Int
 end
 
+function ==(A::SpechtFlag, B::SpechtFlag)
+    return A.F == B.F && A.T == B.T && A.freePos == B.freePos
+end
+function hash(A::SpechtFlag, h::UInt)
+    return hash(A.F, hash(A.T, hash(A.freePos, hash(:SpechtFlag, h))))
+end
+
+
+
 function Base.show(io::IO, T::SpechtFlag)
     return print(io, "Spechtflag of type $(T.T) with variable part at pos $(T.freePos) of $(T.F)")
 end

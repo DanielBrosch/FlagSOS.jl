@@ -15,7 +15,7 @@ function checkAlgebra(P::Matrix{Int})
         cs = unique(C[P.==i])
         cs = unique(round.(cs, digits=4))
         if length(cs) > 1
-            display(C)
+            # display(C)
             return false
         end
     end

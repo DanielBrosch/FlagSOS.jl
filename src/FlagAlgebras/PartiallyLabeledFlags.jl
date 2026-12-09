@@ -191,7 +191,7 @@ function glue(
         end
         # FG = glue(F.F, G.F, p; label=false)
     catch
-        @show F, G, p, F.F, G.F
+        # @show F, G, p, F.F, G.F
         error()
     end
     FG === nothing && return nothing
