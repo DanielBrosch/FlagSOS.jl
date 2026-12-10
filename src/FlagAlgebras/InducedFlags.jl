@@ -4,6 +4,10 @@ export InducedFlag, toInduced, toNonInduced
     InducedFlag{T, UpToIso} <: Flag where {T <: Flag}
 
 Turns a given Flag into its induced equivalent. E.g. `InducedFlag{Graph}(P2)`, where `P2 = Graph(Bool[0 0 1; 0 0 1; 1 1 0])` is the path on three vertices, describes the Flag corresponding to the induced path density. Only makes sense if there is an equivalent to "edges" in the Flag type `T`.
+
+Constructors, flag generation, and `FlagModel` use `UpToIso=true` when the
+second parameter is omitted. In type annotations, `InducedFlag{T}` still
+matches either mode. Use `InducedFlag{T,true}` for a concrete container type.
 """
 struct InducedFlag{T,UpToIso} <: Flag where {T<:Flag,UpToIso}
     F::T
@@ -16,7 +20,10 @@ struct InducedFlag{T,UpToIso} <: Flag where {T<:Flag,UpToIso}
     InducedFlag{T,UpToIso}(::Nothing) where {T<:Flag,UpToIso} = nothing
 end
 
-# const InducedFlag{T} = InducedFlag{T,true}
+_concrete_flag_type(::Type{T}) where {T} = T
+_concrete_flag_type(::Type{InducedFlag{T}}) where {T<:Flag} = InducedFlag{T,true}
+_concrete_flag_type(::Type{PartiallyLabeledFlag{T}}) where {T<:Flag} =
+    PartiallyLabeledFlag{_concrete_flag_type(T)}
 
 function Base.show(io::IO, F::InducedFlag{T,UpToIso}) where {T<:Flag,UpToIso}
     return print(io, "I$(F.F)")
@@ -34,6 +41,8 @@ function is_up_to_iso(::Type{InducedFlag{T,true}}) where {T<:Flag}
     return true
 end
 
+is_up_to_iso(::Type{InducedFlag{T}}) where {T<:Flag} = true
+
 function ==(A::InducedFlag{T,UpToIso}, B::InducedFlag{T,UpToIso}) where {T<:Flag,UpToIso}
     return A.F == B.F
 end
@@ -50,6 +59,8 @@ end
 function Base.one(F::InducedFlag{T,UpToIso})::InducedFlag{T,UpToIso} where {T<:Flag,UpToIso}
     return InducedFlag{T,UpToIso}(one(F.F))
 end
+
+Base.one(::Type{InducedFlag{T}}) where {T<:Flag} = one(InducedFlag{T,true})
 
 Base.size(F::InducedFlag)::Int = size(F.F)
 
@@ -70,6 +81,9 @@ end
 function predicateType(::Type{InducedFlag{T,UpToIso}}) where {T<:Flag,UpToIso}
     return predicateType(T)
 end
+
+maxPredicateArguments(::Type{InducedFlag{T}}) where {T<:Flag} = maxPredicateArguments(T)
+predicateType(::Type{InducedFlag{T}}) where {T<:Flag} = predicateType(T)
 
 function subFlag(
     F::InducedFlag{T,UpToIso}, vertices::AbstractVector{Int}
@@ -431,7 +445,7 @@ end
 
 # For quotienting out linear dependencies
 # E.g. adding isolated vertices results in a quantum flag equivalent to the original flag
-function quotient(Fs::Vector{T}, isAllowed=(f) -> true) where {T<:Flag,UpToIso}
+function quotient(Fs::Vector{T}, isAllowed=(f) -> true) where {T<:Flag}
     oneVert = permute(T(), [1])
     # @show oneVert
 

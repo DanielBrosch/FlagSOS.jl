@@ -108,7 +108,7 @@ function computeUnreducedRazborovBasis(
     n,
     maxLabels=n,
     base_type=one(T);
-    maxGraphs::Int=Inf,
+    maxGraphs::Int=typemax(Int),
     needsSlacks=false,
 ) where {T<:Flag,N,D}
     razborovBasis = ThreadSafeDict()
@@ -183,7 +183,7 @@ function computeRazborovBasis!(
     n::Int,
     base_type=one(T);
     maxLabels::Int=n,
-    maxBlockSize::Int=100_000,
+    maxBlockSize::Real=100_000,
     maxGraphs::Int=100_000,
     needsSlacks=false,
 ) where {T<:Flag,N,D}

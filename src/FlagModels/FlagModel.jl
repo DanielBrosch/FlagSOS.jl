@@ -31,17 +31,11 @@ mutable struct FlagModel{T<:Flag,N,D} <: AbstractFlagModel{T,N,D}
     objective::Union{QuantumFlag{T,D},Nothing}
     onlyFeasibility::Bool
     glue_cache::Dict
-    function FlagModel{T}() where {T<:Flag}
-        return new{T,:limit,Int}(
-            AbstractFlagModel{T,:limit,Int}[], Set{T}(), nothing, false, Dict()
-        )
-    end
-    function FlagModel{T,D}() where {T<:Flag,D}
-        return new{T,:limit,D}(
-            AbstractFlagModel{T,:limit,D}[], Set{T}(), nothing, false, Dict()
-        )
-    end
+    FlagModel{T}() where {T<:Flag} = FlagModel{T,:limit,Int}()
+    FlagModel{T,D}() where {T<:Flag,D} = FlagModel{T,:limit,D}()
     function FlagModel{T,N,D}() where {T<:Flag,D,N}
+        C = _concrete_flag_type(T)
+        C === T || return FlagModel{C,N,D}()
         return new{T,N,D}(AbstractFlagModel{T,N,D}[], Set{T}(), nothing, false, Dict())
     end
 end
@@ -63,7 +57,7 @@ function addForbiddenFlag!(m::FlagModel{InducedFlag{T, U},N,D}, F::T) where {T<:
     # If non-induced, forbid all graphs that can be obtained by adding edges, as well.
     supGraphs = unique(labelCanonically.(collect(keys(zeta(F).coeff))))
     for G in supGraphs
-        push!(m.forbiddenFlags, InducedFlag{T}(G))
+        push!(m.forbiddenFlags, InducedFlag{T,U}(G))
     end
 end
 
@@ -195,7 +189,7 @@ function addRazborovBlock!(
     m::FlagModel{T,N,D},
     lvl::Int;
     maxLabels=lvl,
-    maxBlockSize::Int=100_000,
+    maxBlockSize::Real=100_000,
     maxGraphs::Int=100_000,
 ) where {T<:Flag,N,D}
     rM = RazborovModel{T,N,D}(m)
@@ -537,6 +531,14 @@ function homogenize(
     return add_verts(m, G, size(G))
 end
 
+"""
+    buildJuMPModel(m::FlagModel, replaceBlocks=Dict(), jumpModel=Model(), addBoundVars=false)
+
+Build the JuMP relaxation. For optimization models, `result.t` is the lower
+bound on the supplied objective. The JuMP objective minimizes `-result.t`,
+preserving the sign of `objective_value` used by the original FlagSOS API.
+`result.t` is `nothing` when there is no objective or in feasibility-only mode.
+"""
 function buildJuMPModel(
     m::FlagModel{T,N,D}, replaceBlocks=Dict(), jumpModel=Model(), addBoundVars=false
 ) where {T<:Flag,N,D}
@@ -557,8 +559,8 @@ function buildJuMPModel(
 
     translate = Dict()
     if isInducedFlag(T)
-        @assert allequal(size, keys(variables))
-        n = size(first(keys(variables)))
+        @assert allequal(size(G) for G in keys(variables))
+        n = isempty(variables) ? 0 : size(first(keys(variables)))
         # flags = generateAll(
         #     T,
         #     n,
@@ -589,6 +591,7 @@ function buildJuMPModel(
         end
     end
 
+    t = nothing
     if m.objective !== nothing
         ∅ = labelCanonically(get_translate(one(T)))
         # @show ∅
@@ -599,7 +602,9 @@ function buildJuMPModel(
         push!(constraints, Dict())
         objL = labelCanonically(m.objective)
         @assert objL == labelCanonically(objL)
-        objective = labelCanonically(sum(c * get_translate(G) for (G, c) in objL.coeff))
+        objective = labelCanonically(sum(
+            (c * get_translate(G) for (G, c) in objL.coeff); init=QuantumFlag{T,D}(),
+        ))
 
         for (G, c) in objective.coeff
             if !iszero(c) && !haskey(variables, G) && isAllowed(m, G)
@@ -660,14 +665,14 @@ function buildJuMPModel(
         #     # @objective(jumpModel, Min, 0)
         #     @objective(jumpModel, Min, variables[one(T)] - m.objective.coeff[one(T)])
         # end
-        @objective(jumpModel, Max, t)
+        @objective(jumpModel, Min, -t)
     end
     return (
         model=jumpModel,
         variables=variables,
         blocks=blocks,
         constraints=constraints,
-        t=m.onlyFeasibility ? nothing : t,
+        t=t,
     )
 end
 
@@ -704,7 +709,7 @@ function buildStandardModel(m::FlagModel{T,N,D}) where {T<:Flag,N,D}
     obj = labelCanonically(m.objective)
     vars = union([collect(keys(sM.sdpData)) for sM in m.subModels]...)
 
-    if isInducedFlag(T)
+    if isInducedFlag(T) && !isempty(vars)
         lvl = size(first(vars))
         obj = add_verts(m, obj, lvl)
     end
@@ -736,7 +741,7 @@ end
 
 function buildClusteredLowRankModel(m::FlagModel{T,N,D}) where {T,N,D}
     obj, vars, blocks, blockSizes = buildStandardModel(m)
-    o = T()
+    o = one(T)
 
     varDicts = Dict(
         G => Dict{Any,Any}(
@@ -759,7 +764,28 @@ function buildClusteredLowRankModel(m::FlagModel{T,N,D}) where {T,N,D}
         ) for G in vars
     )
 
-    clObj = Objective(get(obj.coeff, o, 0), get(varDicts, o, Dict()), freeVarDicts[o])
+    if isInducedFlag(T)
+        lvl = maximum(size, vars; init=size(obj))
+        unit = labelCanonically(1 * add_verts(m, o, lvl))
+        # In a homogeneous induced basis the unit is a sum of densities, not
+        # a single constant flag. Keep the bound as an explicit free variable.
+        clObj = Objective(0, Dict(), Dict(:t => -1))
+        clCons = Constraint[]
+        for G in union(vars, keys(obj.coeff), keys(unit.coeff))
+            isAllowed(m, G) || continue
+            matrices = get(varDicts, G, Dict{Any,Any}())
+            free = Dict{Any,Any}(get(freeVarDicts, G, Dict()))
+            c = get(unit.coeff, G, 0)
+            iszero(c) || (free[:t] = c)
+            if base_nonnegative(T)
+                matrices[(:slack, G)] = [1;;]
+            end
+            push!(clCons, Constraint(get(obj.coeff, G, 0), matrices, free))
+        end
+        return Problem(Minimize(clObj), clCons)
+    end
+
+    clObj = Objective(-get(obj.coeff, o, 0), get(varDicts, o, Dict()), get(freeVarDicts, o, Dict()))
     clCons = Constraint[]
 
     for G in vars

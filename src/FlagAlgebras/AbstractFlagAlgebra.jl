@@ -153,7 +153,7 @@ function glue(F::T, G::T, p::AbstractVector{Int}; isAllowed=(f) -> true) where {
 end
 
 """
-    glue(Fs::Vararg{T}) where {T<:Flag}
+    glue(F::T, Fs::Vararg{T}) where {T<:Flag}
 
 Glues Flags together "on top of each other". Optionally specifices the output Flag type, for cases where a different type may improve performance (E.g. non-induced Flag as target for the gluing of two induced Flags). The default implementation only uses the custom type for the final gluing.
 
@@ -163,14 +163,14 @@ is equivalent to
 
     glue(F, glue(G, H, 1:size(G)), 1:size(F))
 """
-function glue(Fs::Vararg{T}; isAllowed=(f) -> true) where {T<:Flag}
-    if length(Fs) == 1
-        return Fs[1]
-    elseif length(Fs) == 2
-        return glue(Fs..., 1:size(Fs[1]); isAllowed=isAllowed)
+function glue(F::T, Fs::Vararg{T}; isAllowed=(f) -> true) where {T<:Flag}
+    if isempty(Fs)
+        return F
+    elseif length(Fs) == 1
+        return glue(F, only(Fs), 1:size(F); isAllowed=isAllowed)
     end
-    @views return glue(
-        Fs[1], glue(Fs[2:end]...; isAllowed=isAllowed), 1:size(Fs[1]); isAllowed=isAllowed
+    return glue(
+        F, glue(Fs...; isAllowed=isAllowed), 1:size(F); isAllowed=isAllowed
     )
 end
 
@@ -193,20 +193,25 @@ function glueFinite(
     return glueFinite_internal(N, F, G, p; labelFlags=labelFlags, base_model=base_model)
 end
 
+function _glue_for_model(F, G, p, base_model)
+    result = glue(F, G, p)
+    (result === nothing || base_model === nothing) && return result
+    if result isa QuantumFlag
+        return typeof(result)(filter(term -> isAllowed(base_model, term.first), result.coeff))
+    end
+    return isAllowed(base_model, result) ? result : nothing
+end
+
 function glueFinite_internal(
     N, F::T, G::T, p::AbstractVector{Int}; labelFlags=true, base_model=nothing
 ) where {T<:Flag}
     # @info "Glue finite with $N, $F, $G, $p"
     if N == :limit
-        res = glue(F, G, p; isAllowed=isAllowed)
+        res = _glue_for_model(F, G, p, base_model)
         if res === nothing
             return QuantumFlag{T,Rational{Int64}}()
         end
-        if labelFlags
-            error()
-            return labelCanonically(res)
-        end
-        return res
+        return labelFlags ? labelCanonically(res) : res
     end
     if N == :variable
         error("Variable n not implemented right now!")
@@ -228,7 +233,7 @@ function glueFinite_internal(
     freeG = setdiff(1:size(G), labelsG)
 
     if length(freeF) == 0 || length(freeG) == 0
-        tmp = glue(F, G, p; isAllowed=isAllowed)
+        tmp = _glue_for_model(F, G, p, base_model)
         if tmp === nothing
             return QuantumFlag{T,Rational{Int}}()
         end
@@ -276,8 +281,7 @@ function glueFinite_internal(
             end
         end
 
-        newG = glue(F, G, po[1:size(F)]; isAllowed=(f)->isAllowed(base_model, f))
-        # newG = glue(F, G, po[1:size(F)]; base_model=base_model)
+        newG = _glue_for_model(F, G, po[1:size(F)], base_model)
         if newG !== nothing
             res += c * factor * newG
         end

@@ -1006,6 +1006,13 @@ modifying the returned vector.
     use_unlabeled::Bool=true,
     parallel::Bool=true,
 ) where {T}
+    concrete = _concrete_flag_type(T)
+    if concrete !== T
+        return generateAll(
+            concrete, maxVertices, maxPredicates; withProperty, withPropertyMarked,
+            limit, initial_flag, use_unlabeled, parallel,
+        )
+    end
     if use_unlabeled && _generation_unlabeled_callbacks(T, withProperty, withPropertyMarked) &&
         _can_generate_unlabeled(T, initial_flag, maxPredicates)
         return _generate_partially_labeled(

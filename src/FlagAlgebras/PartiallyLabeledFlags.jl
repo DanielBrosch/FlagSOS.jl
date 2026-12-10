@@ -9,6 +9,11 @@ struct PartiallyLabeledFlag{T} <: Flag where {T<:Flag}
     F::T
     n::Int
     function PartiallyLabeledFlag{T}(F::T, n::Int) where {T<:Flag}
+        C = _concrete_flag_type(T)
+        if C !== T
+            F isa C || throw(ArgumentError("Flag $F does not have the default type $C"))
+            return PartiallyLabeledFlag{C}(F, n)
+        end
         @assert size(F) >= n "More labeled vertices than vertices in the Flag."
         if F isa PartiallyLabeledFlag
             @assert F.n <= n "Double labeled flags need to increase labels!"
@@ -207,13 +212,27 @@ end
 function glueFinite(
     N,
     F::PartiallyLabeledFlag{T},
-    G::PartiallyLabeledFlag{T},
-    p::AbstractVector{Int}=vcat(1:(F.n), (size(G) + 1):(size(G) + size(F) - F.n));
+    G::PartiallyLabeledFlag{T};
     labelFlags=true,
-    # isAllowed=(f) -> true,
     base_model=nothing,
 ) where {T<:Flag}
-    # return glueFinite_internal(N, F, G, p; labelFlags=labelFlags, isAllowed=isAllowed)
+    # Match the shared labels only. The first flag must not have extra labels
+    # that the default permutation would identify with unlabeled vertices of G.
+    if F.n > G.n
+        return glueFinite(N, G, F; labelFlags=labelFlags, base_model=base_model)
+    end
+    p = vcat(1:F.n, (size(G) + 1):(size(G) + size(F) - F.n))
+    return glueFinite(N, F, G, p; labelFlags=labelFlags, base_model=base_model)
+end
+
+function glueFinite(
+    N,
+    F::PartiallyLabeledFlag{T},
+    G::PartiallyLabeledFlag{T},
+    p::AbstractVector{Int};
+    labelFlags=true,
+    base_model=nothing,
+) where {T<:Flag}
     return glueFinite_internal(N, F, G, p; labelFlags=labelFlags, base_model=base_model)
 end
 

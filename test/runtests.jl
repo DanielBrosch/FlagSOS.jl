@@ -34,7 +34,7 @@ end
 
 @testset "FlagSOS.jl" begin
     @testset "Code quality (Aqua.jl)" begin
-        Aqua.test_all(FlagSOS; ambiguities=(imported = false), deps_compat=(check_extras=false))#ignore=[Test, Aqua]))
+        Aqua.test_all(FlagSOS; ambiguities=false, deps_compat=(check_extras=false,))
     end
 
     @testset "Doctests" begin
@@ -70,5 +70,9 @@ end
 
     @testset "Finite equalities" begin
         _include_sandbox("src/FiniteEqualities.jl")
+    end
+
+    @testset "Release regressions" begin
+        _include_sandbox("src/ReleaseRegressions.jl")
     end
 end

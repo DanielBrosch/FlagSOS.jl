@@ -30,7 +30,7 @@ lvl = 6
 rM = addRazborovBlock!(m, lvl)
 modelBlockSizes(rM)
 
-@test modelSize(rM).part == [10, 4, 4, 2, 1, 1, 1, 1, 1, 1] #src
+@test modelSize(rM).part == [10, 4, 4, 2] #src
 
 # We still need to compute the coefficients of the actual optimization problem
 computeSDP!(m)

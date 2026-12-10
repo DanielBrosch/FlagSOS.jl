@@ -19,7 +19,7 @@ addForbiddenFlag!(m, triangle)
 
 # ## Choosing a relaxation
 # Now we need to choose a hierarchy. One option is the Lasserre hierarchy, which we can attach to the model using [`addLasserreBlock!`](@ref).
-zaddLasserreBlock!(m, 4);
+addLasserreBlock!(m, 4);
 
 # This results in a semidefinite programming problem with block sizes
 @test modelSize(m).part == Int[5, 4, 4, 2, 2, 1, 1, 1] #src
@@ -41,4 +41,5 @@ termination_status(jm.model)
 #-
 objective_value(jm.model)
 
-@test objective_value(jm.model) ≈ 0.5 #src
+@test objective_value(jm.model) ≈ 0.5 atol = 1e-6 #src
+@test value(jm.t) ≈ -0.5 atol = 1e-6 #src

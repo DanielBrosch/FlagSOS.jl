@@ -161,7 +161,7 @@ function glue(
 
     res = ConstantWeightCode{W,D}(newG)
 
-    if !isAllowed(res)
+    if res === nothing || !isAllowed(res)
         return nothing
     end
     return res

@@ -8,8 +8,14 @@ A linear combination of Flags of type `F` with coefficients of type `T`.
 mutable struct QuantumFlag{F<:Flag,T}
     coeff::Dict{F,T}
 
-    QuantumFlag{F,T}(cs::Dict{F,T}) where {F<:Flag,T} = new(cs)
-    QuantumFlag{F,T}(opts...) where {F<:Flag,T} = new(Dict{F,T}(opts...))
+    function QuantumFlag{F,T}(cs::Dict{F,T}) where {F<:Flag,T}
+        C = _concrete_flag_type(F)
+        return C === F ? new(cs) : QuantumFlag{C,T}(cs)
+    end
+    function QuantumFlag{F,T}(opts...) where {F<:Flag,T}
+        C = _concrete_flag_type(F)
+        return QuantumFlag{C,T}(Dict{C,T}(opts...))
+    end
     QuantumFlag{F}(fc::QuantumFlag{F,T}) where {F<:Flag,T} = new{F,T}(fc.coeff)
     function QuantumFlag{F,T}(fc::QuantumFlag{F,U}) where {F<:Flag,T,U}
         return new{F,T}(Dict{F,T}(fc.coeff))
