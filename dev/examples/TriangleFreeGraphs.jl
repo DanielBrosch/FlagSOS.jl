@@ -41,4 +41,5 @@ termination_status(jm.model)
 #-
 objective_value(jm.model)
 
-@test objective_value(jm.model) ≈ 0.5 #src
+@test objective_value(jm.model) ≈ 0.5 atol = 1e-6 #src
+@test value(jm.t) ≈ -0.5 atol = 1e-6 #src
