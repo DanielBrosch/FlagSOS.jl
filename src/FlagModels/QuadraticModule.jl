@@ -44,33 +44,99 @@ function roundResults(
     return roundResults(m.baseModel, jumpModel, variables, blocks, constraints)
 end
 
+# Products reuse the same outer flags for many multipliers. Convert, unlabel,
+# and (if necessary) lift each outer flag once per module, retaining its exact
+# averaging factor. Accumulate coefficients directly instead of repeatedly
+# copying growing quantum-flag dictionaries with `sum`.
+function _quadratic_product(
+    G::U, inequality::QuantumFlag{U,C}, population, parent,
+    images::Dict{U,QuantumFlag{T,Rational{Int}}}, lift_order,
+) where {T,U,C}
+    R = promote_type(C, Rational{Int})
+    product = QuantumFlag{U,R}()
+    for (H, c) in inequality.coeff
+        iszero(c) && continue
+        for (F, d) in glueFinite(population, G, H; base_model=parent).coeff
+            product.coeff[F] = get(product.coeff, F, zero(R)) + c * d
+        end
+    end
+
+    result = QuantumFlag{T,R}()
+    for (F, c) in product.coeff
+        iszero(c) && continue
+        image = get!(images, F) do
+            converted = QuantumFlag{T}(1 // 1 * F)
+            if lift_order !== nothing
+                converted = add_verts(parent, converted, lift_order)
+            end
+            labelCanonically(converted)
+        end
+        for (H, d) in image.coeff
+            result.coeff[H] = get(result.coeff, H, zero(R)) + c * d
+        end
+    end
+    filter!(p -> !iszero(p.second), result.coeff)
+    return result
+end
+
+# A function barrier specializes updates even when the surrounding SDP
+# dictionary has abstract key/value types.
+function _add_quadratic_block!(target, coefficient, block)
+    target .+= coefficient .* block
+    return target
+end
+
+function _add_quadratic_block!(target::SparseMatrixCSC, coefficient, block::SparseMatrixCSC)
+    axes(target) == axes(block) || throw(DimensionMismatch("Incompatible SDP block sizes"))
+    rows, entries = rowvals(block), nonzeros(block)
+    # Sparse broadcast may copy the growing destination to handle aliasing.
+    # Visit only the source entries; previously accumulated entries stay put.
+    for col in axes(block, 2), p in nzrange(block, col)
+        value = coefficient * entries[p]
+        iszero(value) && continue
+        row = rows[p]
+        target[row, col] += value
+    end
+    return target
+end
+
 function computeSDP!(
     m::QuadraticModule{T,U,B,N,D}, reservedVerts::Int
 ) where {T<:Flag,U<:Flag,N,D,B<:AbstractFlagModel{U,N,D}}
-    @info "computing ineq module"
+    @info "computing ineq module for $(m.inequality)"
     computeSDP!(m.baseModel, reservedVerts + m.reservedVerts)
 
-    # @assert N == :limit "TODO"
+    population = N == :limit ? N : N - reservedVerts
+    cache_images = isInducedFlag(T) && isInducedFlag(U) && is_up_to_iso(U)
+    images = Dict{U,QuantumFlag{T,Rational{Int}}}()
+    lift_order = N != :limit && m.baseModel isa RazborovModel && isInducedFlag(T) ?
+        m.baseModel.lvl + free_verts(m.inequality) : nothing
     m.sdpData = Dict()
     for (G, data) in m.baseModel.sdpData
-        if N == :limit
-            tmp = QuantumFlag{T}(glueFinite(N, G, m.inequality))
+        if cache_images
+            GH = _quadratic_product(
+                G, m.inequality, population, m.baseModel.parentModel, images, lift_order,
+            )
         else
-            tmp = QuantumFlag{T}(glueFinite(N - reservedVerts, G, m.inequality))
+            tmp = QuantumFlag{T}(glueFinite(
+                population, G, m.inequality; base_model=m.baseModel.parentModel,
+            ))
+            if lift_order !== nothing
+                tmp = add_verts(m.baseModel.parentModel, tmp, lift_order)
+            end
+            GH = labelCanonically(isInducedFlag(T) ? tmp : removeIsolated(tmp))
         end
-        noLabel = removeIsolated(tmp)
-        # noLabel = removeIsolated(QuantumFlag{T}(G * m.inequality))
-
-        GH = labelCanonically(noLabel)
         for (gh, cgh) in GH.coeff
-            if !haskey(m.sdpData, gh)
-                m.sdpData[gh] = Dict()
+            blocks = get!(m.sdpData, gh) do
+                Dict()
             end
             for (mu, blk) in data
-                if !haskey(m.sdpData[gh], mu)
-                    m.sdpData[gh][mu] = cgh * blk
+                if !haskey(blocks, mu)
+                    blocks[mu] = cgh * blk
+                elseif cache_images
+                    _add_quadratic_block!(blocks[mu], cgh, blk)
                 else
-                    m.sdpData[gh][mu] += cgh * blk
+                    blocks[mu] += cgh * blk
                 end
             end
         end
@@ -150,23 +216,28 @@ end
 """
     EqualityModule{T<:Flag, U<:Flag, N, D} <: AbstractFlagModel{T, N, D}
 
-Implements quadratic modules for equalities. Meant to be used as submodel of a `CompositeFlagModel`. Multiplies all elements of `basis`, a vector of all relevant Flags of type `U` with `equality`, converts the result to type `T`, and sets it to zero in the resulting optimization problem.
+Implements quadratic modules for equalities. Meant to be used as submodel of a `FlagModel`. Multiplies all elements of `basis`, a vector of all relevant Flags of type `U` with `equality`, converts the result to type `T`, and sets it to zero in the resulting optimization problem.
+
+The optional constructor keyword `parent` supplies the containing `FlagModel`
+for forbidden-flag filtering and product caching. Induced columns are computed
+at a common vertex order; the containing model lifts them further if needed.
 """
 mutable struct EqualityModule{T<:Flag,U<:Flag,N,D} <: AbstractFlagModel{T,N,D}
     sdpData::Any
     basis::Vector{U}
     equality::QuantumFlag{U}
     reservedVerts::Int
+    parentModel::Any
 
     function EqualityModule{T,U}(
-        equality::QuantumFlag{U}, reservedVerts::Int=0
+        equality::QuantumFlag{U}, reservedVerts::Int=0; parent=nothing
     ) where {T<:Flag,U<:Flag}
-        return new{T,U,:limit,Int}(Dict(), U[], equality, reservedVerts)
+        return new{T,U,:limit,Int}(Dict(), U[], equality, reservedVerts, parent)
     end
     function EqualityModule{T,U,N,D}(
-        equality::QuantumFlag{U}, reservedVerts::Int=0
+        equality::QuantumFlag{U}, reservedVerts::Int=0; parent=nothing
     ) where {T<:Flag,U<:Flag,N,D}
-        return new{T,U,N,D}(Dict(), U[], equality, reservedVerts)
+        return new{T,U,N,D}(Dict(), U[], equality, reservedVerts, parent)
     end
 end
 
@@ -177,7 +248,7 @@ function roundResults(
 
     den = round(BigInt, 1 / prec)
     function roundDen(x)
-        return round(BigInt, den * x)//den
+        return round(BigInt, den * x) // den
     end
 
     for (mu, b) in blocks
@@ -199,23 +270,27 @@ function computeSDP!(
     m::EqualityModule{T,U,N,D}, reservedVerts::Int
 ) where {T<:Flag,U<:Flag,N,D}
     m.sdpData = Dict()
-    # @assert !isInducedFlag(T) "TODO:"
-    # @assert !(T <: InducedFlag) "TODO:"
-    # @assert N == :limit "TODO"
+    isempty(m.basis) && return nothing
+    isempty(m.equality.coeff) && return nothing
+    population = N == :limit ? N : N - reservedVerts
+    # Asking the sampler for a common outer order retains finite-population
+    # collisions while expressing every column in the same density basis.
+    product_options = if isInducedFlag(U)
+        (n_outer=maximum(free_verts, m.basis) + size(m.equality),)
+    else
+        NamedTuple()
+    end
     for (i, G) in enumerate(m.basis)
         for (G2, c) in m.equality.coeff
-            # GG2 = G * G2
-            GG2s = D(1) * glueFinite(N == :limit ? N : N - reservedVerts, G, G2)
+            GG2s = D(1) * glueFinite(
+                population, G, G2; base_model=m.parentModel, product_options...
+            )
             for (GG2, c2) in GG2s.coeff
                 GG2 === nothing && continue
                 if GG2 isa PartiallyLabeledFlag{T}
-                    tmpG = D(c2) * label((GG2).F)[1]
-                elseif true#GG2 isa T 
-                    tmpG = D(c2) * labelCanonically(GG2)#[1]
+                    tmpG = D(c2) * labelCanonically(unlabel(GG2))
                 else
-                    @show GG2
-                    @show typeof(GG2)
-                    error("Unhandled case")
+                    tmpG = D(c2) * labelCanonically(GG2)
                 end
                 for (H, c2) in tmpG.coeff
                     if !haskey(m.sdpData, H)
@@ -284,14 +359,14 @@ function verifySOS(m::EqualityModule, sol::Dict; io::IO=stdout)
     println(io, "Equality module coming from constraint")
     println(io, "$(m.equality)= 0")
     for i in keys(sol)
-        if sol[i] != 0//1
+        if sol[i] != 0 // 1
             println(io, "Times $(sol[i])$(m.basis[i]) :")
             print(
                 io,
                 sum(m.sdpData) do (G, B)
                     sum(B) do (j, c)
                         j != i && return 0 * one(G)
-                        get(sol, j, 0//1) * c * G
+                        get(sol, j, 0 // 1) * c * G
                     end
                 end,
             )
@@ -300,7 +375,7 @@ function verifySOS(m::EqualityModule, sol::Dict; io::IO=stdout)
     end
     res = sum(m.sdpData) do (G, B)
         sum(B) do (i, c)
-            get(sol, i, 0//1) * c * G
+            get(sol, i, 0 // 1) * c * G
         end
     end
     println(io, "Equality module result:")

@@ -208,7 +208,7 @@ function size(G::BinaryTreeFlag)::Int
 end
 
 function glueNoDict(g1::BinaryTree, g2::BinaryTree, p::AbstractVector{Int})
-    @info "Glue no dict"
+    # @info "Glue no dict"
     @assert minimum(p[1:size(g1)]; init=size(g2) + 1) > size(g2)
     if g1 == BinaryTree() && g2 == BinaryTree()
         return 1 // 1 * BinaryTreeFlag(g1)
@@ -301,10 +301,18 @@ treeGlueDict::Dict{Tuple{BinaryTree,BinaryTree,AbstractVector{Int}},Union{Nothin
     Union{Nothing,QuantumFlag{BinaryTreeFlag,Rational{Int64}}},
 }()
 
+# The :interactive thread pool was introduced in Julia 1.9.
+macro _spawn_tree_worker(expr)
+    if VERSION >= v"1.9"
+        return esc(:(Threads.@spawn :interactive $expr))
+    end
+    return esc(:(Threads.@spawn $expr))
+end
+
 function computeGlueDictC(n)
     trees = generateAll(BinaryTree, n, [1]; upToIso=true)
     # filter!(x -> size(x) == n, trees)
-    @show trees
+    # @show trees
 
     # testDict = Dict{Tuple{BinaryTree,BinaryTree,Vector{Int64}},QuantumFlag{BinaryTreeFlag}}()
 
@@ -333,7 +341,7 @@ function computeGlueDictC(n)
     progressChannel = Channel{Int}(Inf)
     dataChannel = Channel{Any}(Inf)
 
-    makeDict = Threads.@spawn :interactive while true
+    makeDict = @_spawn_tree_worker while true
         data = take!(dataChannel)
         if data === nothing
             @assert dataChannel.n_avail_items == 0
@@ -346,7 +354,7 @@ function computeGlueDictC(n)
     maxOffset = 20
     sem = Base.Semaphore(5)
 
-    progressTask = Threads.@spawn :interactive while true
+    progressTask = @_spawn_tree_worker while true
         if !isready(progressChannel)
             wait(progressChannel)
         end

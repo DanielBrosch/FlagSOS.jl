@@ -34,7 +34,7 @@ end
 
 @testset "FlagSOS.jl" begin
     @testset "Code quality (Aqua.jl)" begin
-        Aqua.test_all(FlagSOS; ambiguities=(imported = false), deps_compat=(check_extras=false))#ignore=[Test, Aqua]))
+        Aqua.test_all(FlagSOS; ambiguities=false, deps_compat=(check_extras=false,))
     end
 
     @testset "Doctests" begin
@@ -47,5 +47,32 @@ end
 
     @testset "Harmonic Flags" begin 
         _include_sandbox("src/HarmonicFlags.jl")
+    end
+
+    @testset "Coefficient Sampling" begin
+        _include_sandbox("src/CoefficientSampling.jl")
+    end
+
+    @testset "Canonical labeling" begin
+        _include_sandbox("src/CanonicalLabeling.jl")
+    end
+
+    @testset "Generation" begin
+        _include_sandbox("src/GenerationCounts.jl")
+        _include_sandbox("src/Generation.jl")
+        _include_sandbox("src/ParallelGeneration.jl")
+        _include_sandbox("src/ModelGeneration.jl")
+    end
+
+    @testset "Razborov Sampling" begin
+        _include_sandbox("src/RazborovSampling.jl")
+    end
+
+    @testset "Finite equalities" begin
+        _include_sandbox("src/FiniteEqualities.jl")
+    end
+
+    @testset "Release regressions" begin
+        _include_sandbox("src/ReleaseRegressions.jl")
     end
 end

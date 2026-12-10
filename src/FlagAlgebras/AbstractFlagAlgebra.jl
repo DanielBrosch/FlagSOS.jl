@@ -2,6 +2,7 @@
 
 using DocStringExtensions
 using Combinatorics
+using Memoization, ThreadSafeDicts # for isIsomorphic. Replace with more efficient algorithm later?
 
 export Flag, labelCanonically, aut, glue, permute, countEdges
 import Base.zero
@@ -40,6 +41,11 @@ end
 function permute(pred::P, p::AbstractVector{Int}) where {P<:Predicate}
     error("permuting predicates of type $P is not implemented!")
     return nothing
+end
+
+# Optional third and fourth argument: flag which this predicate is permuted with, before and after. Does potentially change the color in colorblind EdgeColoredGraphs
+function permute(pred::P, p::AbstractVector{Int}, ::T, ::T) where {P<:Predicate,T<:Flag}
+    return permute(pred, p)
 end
 
 """
@@ -98,12 +104,11 @@ end
 
 The gluing operation of type `T`. Should, for example, glue unlabeled vertices to distinct vertices in the result. Default implementation glues the Flags on fully distinct vertices.
 """
-function Base.:*(F::T, G::T) where {T<:Flag}
+function Base.:*(F::T, G::T; isAllowed=(f) -> true) where {T<:Flag}
     n = size(F)
     m = size(G)
-    return glue(F, G, vcat((m + 1):(m + n), 1:m))
+    return glue(F, G, vcat((m + 1):(m + n), 1:m); isAllowed=isAllowed)
 end
-
 
 """
     aut(F::T)::NamedTuple{(:gen, :size),Tuple{Vector{Vector{Int64}},Int64}} where {T<:Flag}
@@ -115,7 +120,7 @@ The automorphisms of `F`. Returns a named tuple with fields
 function aut(
     F::T
 )::NamedTuple{(:gen, :size),Tuple{Vector{Vector{Int64}},Int64}} where {T<:Flag}
-    grp = label(F; removeIsolated=false)[2]
+    grp = label(F; removeIsolated=false)[3]
     return (gen=grp.gen, size=order(grp))
 end
 
@@ -142,13 +147,13 @@ end
 
 Glues together the two Flags `F` and `G`, after applying the permutation `p` to the vertices of `F`. `p` may be a permutation involving more than `size(F)` vertices, in which case the result should have at least `maximum(p)` vertices. Optionally specifices a different output Flag type, for cases where the internal Flag type differs and there are performance advantages (such as the case of internal non-induced Graphs and the gluing of two induced Graphs).
 """
-function glue(F::T, G::T, p::AbstractVector{Int}) where {T<:Flag}
+function glue(F::T, G::T, p::AbstractVector{Int}; isAllowed=(f) -> true) where {T<:Flag}
     error("glue is not defined for Flag type $T with target type $T")
     return missing
 end
 
 """
-    glue(Fs::Vararg{T}) where {T<:Flag}
+    glue(F::T, Fs::Vararg{T}) where {T<:Flag}
 
 Glues Flags together "on top of each other". Optionally specifices the output Flag type, for cases where a different type may improve performance (E.g. non-induced Flag as target for the gluing of two induced Flags). The default implementation only uses the custom type for the final gluing.
 
@@ -158,13 +163,15 @@ is equivalent to
 
     glue(F, glue(G, H, 1:size(G)), 1:size(F))
 """
-function glue(Fs::Vararg{T}) where {T<:Flag}
-    if length(Fs) == 1
-        return Fs[1]
-    elseif length(Fs) == 2
-        return glue(Fs..., 1:size(Fs[1]))
+function glue(F::T, Fs::Vararg{T}; isAllowed=(f) -> true) where {T<:Flag}
+    if isempty(Fs)
+        return F
+    elseif length(Fs) == 1
+        return glue(F, only(Fs), 1:size(F); isAllowed=isAllowed)
     end
-    @views return glue(Fs[1], glue(Fs[2:end]...), 1:size(Fs[1]))
+    return glue(
+        F, glue(Fs...; isAllowed=isAllowed), 1:size(F); isAllowed=isAllowed
+    )
 end
 
 glue() = nothing
@@ -174,20 +181,37 @@ glue() = nothing
 
 Glues together the flags `F` and `G`, after applying the permutation `p` to the vertices of `F`. This variant of `glue` is for optimizing over finite objects, given by `N` which should be one of the options `:limit`, `:variable` or an integer. The operation assumes the k vertices that are sent on top of each other by `p` correspond to labels, and assumes that the other vertices are unlabeled, i.e. get sent to all `N-k` other vertices. 
 """
-function glueFinite(N, F::T, G::T, p::AbstractVector{Int} = vcat(collect((size(G) + 1):(size(G) + size(F))),1:size(G)); labelFlags=true) where {T<:Flag}
-    return glueFinite_internal(N, F, G, p; labelFlags = labelFlags)
+function glueFinite(
+    N,
+    F::T,
+    G::T,
+    p::AbstractVector{Int}=vcat(collect((size(G) + 1):(size(G) + size(F))), 1:size(G));
+    labelFlags=true,
+    # isAllowed=(f) -> true,
+    base_model=nothing
+) where {T<:Flag}
+    return glueFinite_internal(N, F, G, p; labelFlags=labelFlags, base_model=base_model)
 end
 
-function glueFinite_internal(N, F::T, G::T, p::AbstractVector{Int}; labelFlags=true) where {T<:Flag}
+function _glue_for_model(F, G, p, base_model)
+    result = glue(F, G, p)
+    (result === nothing || base_model === nothing) && return result
+    if result isa QuantumFlag
+        return typeof(result)(filter(term -> isAllowed(base_model, term.first), result.coeff))
+    end
+    return isAllowed(base_model, result) ? result : nothing
+end
+
+function glueFinite_internal(
+    N, F::T, G::T, p::AbstractVector{Int}; labelFlags=true, base_model=nothing
+) where {T<:Flag}
+    # @info "Glue finite with $N, $F, $G, $p"
     if N == :limit
-        res = glue(F, G, p)
-        if res === nothing 
-            return QuantumFlag{T, Rational{Int64}}()
+        res = _glue_for_model(F, G, p, base_model)
+        if res === nothing
+            return QuantumFlag{T,Rational{Int64}}()
         end
-        if labelFlags
-            return labelCanonically(res)
-        end
-        return res
+        return labelFlags ? labelCanonically(res) : res
     end
     if N == :variable
         error("Variable n not implemented right now!")
@@ -209,11 +233,12 @@ function glueFinite_internal(N, F::T, G::T, p::AbstractVector{Int}; labelFlags=t
     freeG = setdiff(1:size(G), labelsG)
 
     if length(freeF) == 0 || length(freeG) == 0
-        tmp = glue(F, G, p)
+        tmp = _glue_for_model(F, G, p, base_model)
         if tmp === nothing
             return QuantumFlag{T,Rational{Int}}()
         end
         if labelFlags
+            # error()
             return 1//1 * labelCanonically(tmp)
         end
         return 1//1 * tmp
@@ -245,7 +270,18 @@ function glueFinite_internal(N, F::T, G::T, p::AbstractVector{Int}; labelFlags=t
             # @show freeG[j]
             po[freeF[i]] = freeG[j]
         end
-        newG = glue(F, G, po)
+
+        # remove gaps!
+        for i in (size(G) + 1):maximum(po)
+            if !(i in po)
+                inds = po .> i
+                if any(inds)
+                    po[inds] .-= minimum(po[po .> i]) - i
+                end
+            end
+        end
+
+        newG = _glue_for_model(F, G, po[1:size(F)], base_model)
         if newG !== nothing
             res += c * factor * newG
         end
@@ -257,11 +293,48 @@ function glueFinite_internal(N, F::T, G::T, p::AbstractVector{Int}; labelFlags=t
         return res
     end
 end
-
-function glueFinite(N, F::T, G::QuantumFlag{T, D}) where {T,D}
-    return sum(c*glueFinite(N, F, g) for (g,c) in G.coeff)
+function glueFinite_internal(
+    N,
+    F::QuantumFlag{T,D},
+    G::QuantumFlag{T,D},
+    p::AbstractVector{Int};
+    labelFlags=true,
+    base_model=nothing,
+) where {T<:Flag,D}
+    return sum(
+        c * d * glueFinite_internal(N, f, g, p; labelFlags=labelFlags, base_model=base_model)
+        for (g, c) in G.coeff, (f, d) in F.coeff
+    )
 end
 
+function glueFinite(
+    N, F::T, G::QuantumFlag{T,D}; base_model=nothing, labelFlags=true
+) where {T,D}
+    return sum(
+        c * glueFinite(N, F, g; base_model=base_model, labelFlags=labelFlags) for
+        (g, c) in G.coeff
+    )
+end
+
+function glueFinite(
+    # N, F::QuantumFlag{T,D}, G::QuantumFlag{T,D}; isAllowed=(f) -> true, labelFlags=true
+    N, F::QuantumFlag{T,D}, G::QuantumFlag{T,D}; base_model=nothing, labelFlags=true
+) where {T,D}
+    return sum(
+        c * d * glueFinite(N, f, g; base_model=base_model, labelFlags=labelFlags) for
+        # c * d * glueFinite(N, f, g; isAllowed=isAllowed, labelFlags=labelFlags) for
+        (g, c) in G.coeff, (f, d) in F.coeff
+    )
+end
+
+function glueFinite(
+    N, F::QuantumFlag{T,D}, G::QuantumFlag{T,D}, p; base_model=nothing, labelFlags=true
+) where {T,D}
+    return sum(
+        c * d * glueFinite(N, f, g, p; base_model=base_model, labelFlags=labelFlags) for
+        (g, c) in G.coeff, (f, d) in F.coeff
+    )
+end
 
 """
     permute(F::T, p::AbstractVector{Int})::T where {T<:Flag}
@@ -288,7 +361,7 @@ end
 Returns the sub-Flag indexed by `vertices`, which is a subset of `1:size(F)`.
 """
 function subFlag(F::T, vertices::AbstractVector{Int})::T where {T<:Flag}
-    error("subFlag is not defined for Flag type T")
+    error("subFlag is not defined for Flag type $T")
     return missing
 end
 
@@ -315,15 +388,15 @@ The only unclear predicate here is the edge [2,3], i.e. this function should ret
     [[EdgePredicate(2,3)]]
 """
 function findUnknownPredicates(
-    F::T, fixed::Vector{U}=Vector{Int}[], predLimits::Vector = Int[]
+    F::T, fixed::Vector{U}=Vector{Int}[], predLimits::Vector=Int[]
 ) where {T<:Flag,U<:AbstractVector{Int}}
     error("findUnknownPredicates is not defined for Flag type $T")
     return nothing
 end
 
 function findUnknownGenerationPredicates(
-    F::T, fixed::Vector{U}=Vector{Int}[], predLimits::Vector = Int[]
-    ) where {T<:Flag,U<:AbstractVector{Int}}
+    F::T, fixed::Vector{U}=Vector{Int}[], predLimits::Vector=Int[]
+) where {T<:Flag,U<:AbstractVector{Int}}
     return predicateType(T)[]
 end
 
@@ -336,6 +409,24 @@ Returns the Vector of numbers of set predicates in the Flag `F` for each `Predic
 function countEdges(F::T)::Vector{Int} where {T<:Flag}
     error("countEdges is not defined for Flag type $T")
     return missing
+end
+
+function countTotalEdges(F::T)::Int where {T<:Flag}
+    return sum(countEdges(F))
+end
+
+function hasAtMostEdges(F::T, m::Int) where {T<:Flag}
+    return countTotalEdges(F) <= m
+end
+
+function hasAtMostEdges(F::T, m::Vector) where {T<:Flag}
+    if length(m) == 1
+        return hasAtMostEdges(F, m[1])
+    end
+    c = countEdges(F)
+    # @show F, m
+    @assert length(c) == length(m)
+    return all(c .<= m)
 end
 
 """
@@ -356,16 +447,24 @@ end
 """
     vertexColor(::T, ::Int) where {T<:Flag}
 
-Returns the color of vertices in colored Flags. The default is the case of a vertex-transitive Flags-type, where all vertices have color `1`.
+Return an integer color preserved by isomorphisms. Colors are ordered but need
+not be consecutive. The default gives every vertex color `1`.
 """
 function vertexColor(::T, ::Int) where {T<:Flag}
     return 1
 end
 
 """
-distinguish(F::T, v::Int, W::BitVector)::UInt where {T<:Flag}
+    distinguish(F::T, v::Int, W::BitVector)::UInt where {T<:Flag}
 
-Given a Flag `F`, a vertex `v` and a subset of vertices indicated by `W`, distinguish `v` by analyzing it's relationship to the vertices `W`. This may, for example, be the number of edges between `v` and the cell `W`, or the number of triangles with `v` and one/two vertices of `W`. The type of result does not matter, as it does get hashed after.
+Return a `UInt` signature of the relationship between vertex `v` and the subset
+indicated by `W`. For example, hash the number of neighbors in `W`, or counts of
+triangles containing `v` and vertices of `W`.
+
+The signature must be unchanged by simultaneous relabeling of `F`, `v`, and `W`.
+It may collide and need not be additive over disjoint subsets; weaker signatures
+only require more individualization in `label`. Do not mutate `F` or `W`: the
+labeling search reuses its splitter mask between oracle calls.
 """
 function distinguish(F::T, v::Int, W::BitVector)::UInt where {T<:Flag}
     error("distinguish is not defined for Flag type $T")
@@ -401,9 +500,17 @@ end
 
 Checks if two flags are isomorphic.
 """
-function isIsomorphic(F::T, G::T) where {T<:Flag}
+# @memoize Dict{Tuple{Flag,Flag},Bool} 
+@memoize ThreadSafeDict function isIsomorphic(
+    # @memoize ThreadSafeDict{Tuple{Any,Any,Bool},Bool} function isIsomorphic(
+    F::T,
+    G::T,
+    FLabelled=false,
+) where {T<:Flag}
     # Can be optimized! Do not need to run the full algorithm.
-    return labelCanonically(F) == labelCanonically(G)
+    countEdges(F) != countEdges(G) && return false
+    FL = FLabelled ? F : labelCanonically(F)
+    return FL == labelCanonically(G)
 end
 
 """
@@ -415,9 +522,10 @@ function isSubFlag(F::T, G::T; induced=F isa InducedFlag) where {T<:Flag}
     # Very basic brute force algorithm
     m = size(F)
     n = size(G)
+    FL = labelCanonically(F)
     for c in combinations(1:n, m)
         if induced
-            if isIsomorphic(F, subFlag(G, c))
+            if isIsomorphic(FL, subFlag(G, c), true)
                 return true
             end
         else
@@ -429,6 +537,31 @@ function isSubFlag(F::T, G::T; induced=F isa InducedFlag) where {T<:Flag}
         end
     end
     return false
+end
+
+# Checks if ANY flag in Fs is a subflag of G. ASSUMES Fs are labelled!
+function isSubFlag(
+    Fs::Union{Vector{T},Set{T}}, G::T; induced=G isa InducedFlag
+) where {T<:Flag}
+    # Very basic brute force algorithm
+    if induced
+        return any(isSubFlag(F, G; induced=induced) for F in Fs)
+    else
+        ms = unique(size.(Fs))
+        n = size(G)
+        #FsL = labelCanonically.(Fs)
+        for m in ms
+            for c in combinations(1:n, m)
+                Gc = labelCanonically(subFlag(G, c))
+                for F in Fs
+                    if size(F) == m && F == Gc #isIsomorphic(F, Gc)
+                        return true
+                    end
+                end
+            end
+        end
+        return false
+    end
 end
 
 """
@@ -466,14 +599,19 @@ function ^(F::T, i::Int) where {T<:Flag}
     if i == 0
         return one(T)
     end
-    return F * F^(i-1)
+    return F * F^(i - 1)
 end
 
+function base_nonnegative(::Type{T}) where {T<:Flag}
+    return true
+end
+
+include("PartiallyLabeledFlags.jl")
 include("InducedFlags.jl")
 include("Graphs.jl")
 include("ConstantWeightCodes.jl")
 include("DirectedGraphs.jl")
-include("PartiallyLabeledFlags.jl")
+include("EdgeColoredGraphs.jl")
 include("BinaryTrees.jl")
 include("EdgeMarkedFlags.jl")
 include("SymmetricFunctions.jl")
@@ -481,3 +619,4 @@ include("HarmonicFlags.jl")
 include("ProductFlag.jl")
 include("FreeVariables.jl")
 include("PartiallyColoredFlags.jl")
+include("../utils/GeneratePartiallyLabeled.jl")

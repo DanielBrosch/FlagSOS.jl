@@ -58,10 +58,109 @@ function hash(A::EdgeMarkedFlag, h::UInt)
     # return hash(Set(A.marked), hash(A.F, hash(:EdgeMarkedFlag, h)))
 end
 
+# should return true only if there are no more marked edges in the vertices in c
+function finalized_subgraph(F::EdgeMarkedFlag{T,P}, c::Vector{Int})::Bool where {T,P}
+    return all(finalized_subgraph(m, c) for m in F.marked)
+end
+
+function finalized_subgraph(p::P, c::Vector{Int})::Bool where {P<:Predicate}
+    @warn "finalized_subgraph not implemented for $P" maxlog = 10
+    return false
+end
+
 Base.one(::Type{EdgeMarkedFlag{T,P}}) where {T,P} = EdgeMarkedFlag{T}(one(T), Vector{P}())
 
 function size(G::EdgeMarkedFlag)::Int
     return size(G.F)
+end
+
+function isSubFlag(F::T, G::EdgeMarkedFlag{T}; induced=F isa InducedFlag) where {T<:Flag}
+    # Very basic brute force algorithm
+    m = size(F)
+    n = size(G)
+    if induced
+        for c in combinations(1:n, m)
+            if finalized_subgraph(G, c) && isIsomorphic(F, subFlag(G.F, c))
+                return true
+            end
+        end
+    else
+        return isSubFlag(F, G.F)
+    end
+    return false
+end
+
+# assumes Fs are labelled! Checks if any F in Fs is a subflag of G
+function isSubFlag(Fs::Union{Vector{T}, Set{T}}, G::EdgeMarkedFlag{T}; induced=G.F isa InducedFlag) where {T<:Flag}
+    
+    if !induced 
+        return isSubFlag(Fs, G.F)
+    end
+
+    ms = unique(size.(Fs))
+    n = size(G)
+    #FsL = labelCanonically.(Fs)
+    for m in ms
+        for c in combinations(1:n, m)
+            if finalized_subgraph(G, c)
+                Gc = labelCanonically(subFlag(G.F, c))
+                for F in Fs
+                    if size(F) == m && F == Gc #isIsomorphic(F, Gc)
+                        return true
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
+# assumes Fs are labelled! Checks if any F in Fs is a subflag of G
+function isSubFlag(Fs::Union{Vector{T}, Set{T}}, G::EdgeMarkedFlag{PartiallyLabeledFlag{T}}; induced=G.F.F isa InducedFlag) where {T<:Flag}
+    
+    if !induced 
+        return isSubFlag(Fs, G.F.F)
+    end
+
+    ms = unique(size.(Fs))
+    n = size(G)
+    #FsL = labelCanonically.(Fs)
+    for m in ms
+        for c in combinations(1:n, m)
+            if finalized_subgraph(G, c)
+                Gc = labelCanonically(subFlag(G.F.F, c))
+                for F in Fs
+                    if size(F) == m && F == Gc #isIsomorphic(F, Gc)
+                        return true
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
+function isSubFlag(
+    F::T, G::EdgeMarkedFlag{PartiallyLabeledFlag{T}}; induced=F isa InducedFlag
+) where {T<:Flag}
+    # Very basic brute force algorithm
+    m = size(F)
+    n = size(G)
+    if induced
+        for c in combinations(1:n, m)
+            if finalized_subgraph(G, c) && isIsomorphic(F, subFlag(G.F.F, c))
+                return true
+            end
+        end
+    else
+        return isSubFlag(F, G.F.F)
+        # for d in SymmetricGroup(m)
+        #     if subFlag(G, c) == glue(F, subFlag(G, c), d.d)
+        #         return true
+        #     end
+        # end
+    end
+    return false
 end
 
 function findUnknownPredicates(
@@ -89,7 +188,8 @@ function addPredicates(
 end
 
 function permute(F::EdgeMarkedFlag{T,P}, p::AbstractVector{Int}) where {T<:Flag,P}
-    return EdgeMarkedFlag{T}(permute(F.F, p), P[permute(e, p) for e in F.marked])
+    Fp = permute(F.F, p)
+    return EdgeMarkedFlag{T}(Fp, P[permute(e, p, F.F, Fp) for e in F.marked])
 end
 
 function maxPredicateArguments(::Type{EdgeMarkedFlag{T,P}}) where {T<:Flag,P<:Predicate}
@@ -114,16 +214,21 @@ function isolatedVertices(F::EdgeMarkedFlag)::BitVector
     return BitVector([false for i in 1:size(F)])
 end
 
-function allWaysToAddOneMarked(F::EdgeMarkedFlag{T,P}) where {T<:Flag,P}
+function allWaysToAddOneMarked(F::EdgeMarkedFlag{T,P}; removeEarlierMarked = false, label=true) where {T<:Flag,P}
     res = Dict{EdgeMarkedFlag{T,P},Int}()
-    for e in F.marked
-        added = addPredicates(F.F, [e])
-        if added !== nothing
-            markedN = P[p for p in F.marked if p != e && isAllowed(added, p)]
-            # markedN = setdiff(F.marked, [e])#filter!(x -> isAllowed(added, x), setdiff(F.marked, [e]))
-            Fn = EdgeMarkedFlag{T}(added, markedN)
-            Fl = labelCanonically(Fn)
-            res[Fl] = get(res, Fl, 0) + 1
+    for (i,e) in enumerate(F.marked)
+        newF = addPredicates(F.F, [e])
+        if !(newF isa Vector)
+            newF = [newF]
+        end
+        for added in newF
+            if added !== nothing
+                markedN = P[p for (j,p) in enumerate(F.marked) if p != e && isAllowed(added, p) && (!removeEarlierMarked || j > i)]
+                # markedN = setdiff(F.marked, [e])#filter!(x -> isAllowed(added, x), setdiff(F.marked, [e]))
+                Fn = EdgeMarkedFlag{T}(added, markedN)
+                Fl = label ? labelCanonically(Fn) : Fn
+                res[Fl] = get(res, Fl, 0) + 1
+            end
         end
     end
     return res
@@ -134,10 +239,11 @@ end
 
 Computes the moebius transform of a flag on the vertices 'verts'
 """
-function moebius(F::T, verts=1:size(F); label=false) where {T<:Flag}
-    @assert verts == 1:size(F) "TODO"
-    markedF = EdgeMarkedFlag{T}(F, findUnknownPredicates(F))
-    return moebius(markedF; label=label)
+function moebius(F::T, verts=1:size(F); label=false, isAllowed=(f) -> true) where {T<:Flag}
+    fixed = setdiff(1:size(F), verts)
+    ps = findUnknownPredicates(F, [fixed], [])
+    markedF = EdgeMarkedFlag{T}(F, ps)
+    return moebius(markedF; label=label, isAllowed = isAllowed)
 end
 
 """
@@ -145,20 +251,21 @@ end
 
 Computes the zeta transform of a flag on the vertices 'verts'
 """
-function zeta(F::T, verts=1:size(F); label=false) where {T<:Flag}
-    @assert verts == 1:size(F) "TODO"
-    markedF = EdgeMarkedFlag{T}(F, findUnknownPredicates(F))
-    return zeta(markedF; label=label)
+function zeta(F::T, verts=1:size(F); label=false, isAllowed=(f) -> true) where {T<:Flag}
+    fixed = setdiff(1:size(F), verts)
+    ps = findUnknownPredicates(F, [fixed], [])
+    markedF = EdgeMarkedFlag{T}(F, ps)
+    return zeta(markedF; label=label, isAllowed=isAllowed)
 end
 
-function zeta(F::QuantumFlag{T,D}; label=false) where {T<:Flag,D}
+function zeta(F::QuantumFlag{T,D}; label=false, isAllowed=(f) -> true) where {T<:Flag,D}
     tmp = sum(c * EdgeMarkedFlag{T}(G, findUnknownPredicates(G)) for (G, c) in F.coeff)
-    return zeta(tmp; label=label)
+    return zeta(tmp; label=label, isAllowed=isAllowed)
 end
 
-function moebius(F::QuantumFlag{T,D}; label=false) where {T<:Flag,D}
+function moebius(F::QuantumFlag{T,D}; label=false, isAllowed=(f) -> true) where {T<:Flag,D}
     tmp = sum(c * EdgeMarkedFlag{T}(G, findUnknownPredicates(G)) for (G, c) in F.coeff)
-    return moebius(tmp; label=label)
+    return moebius(tmp; label=label, isAllowed=isAllowed)
 end
 
 function vertexColor(F::EdgeMarkedFlag, v::Int)
@@ -170,27 +277,33 @@ end
 
 Computes the moebius transform of an edge-marked flag on the marked edges. 
 """
-function moebius(F::EdgeMarkedFlag{T,P}; label=false) where {T<:Flag,P<:Predicate}
+function moebius(
+    F::EdgeMarkedFlag{T,P}; label=false, isAllowed=(f) -> true
+) where {T<:Flag,P<:Predicate}
+    # @show F
     res = 0 * F.F
     k = length(F.marked)
     if k == 0
         return 1 * F.F
     end
 
-    tmp = Dict{EdgeMarkedFlag{T,P},Int}(F => 1)
-    tmp2 = Dict{EdgeMarkedFlag{T,P},Int}()
+
+    tmp = Dict{EdgeMarkedFlag{T,P},Rational{Int}}(F => 1)
+    tmp2 = Dict{EdgeMarkedFlag{T,P},Rational{Int}}()
 
     for flippedEdges in 0:k
-        # @show flippedEdges
         for (F2, c2) in tmp
-            res += c2 * (-1)^flippedEdges * F2.F
-            for (F3, c3) in allWaysToAddOneMarked(F2)
+            if isAllowed(F2.F)
+                res += c2 * (-1)^flippedEdges * F2.F
+            end
+            for (F3, c3) in allWaysToAddOneMarked(F2; label=label)
+                !isAllowed(F3) && continue
                 # F3L = label ? labelCanonically(F3) : F3
                 # tmp2[F3L] = get(tmp2, F3L, 0) + c2 * c3
                 tmp2[F3] = get(tmp2, F3, 0) + c2 * c3
             end
         end
-        map!(x -> Int(x//(flippedEdges + 1)), values(tmp2))
+        map!(x -> x//(flippedEdges + 1), values(tmp2))
         if label
             empty!(tmp)
             for (F, c) in tmp2
@@ -208,22 +321,24 @@ function moebius(F::EdgeMarkedFlag{T,P}; label=false) where {T<:Flag,P<:Predicat
 end
 
 function zeta(
-    F::QuantumFlag{EdgeMarkedFlag{T,P},D}; label=false
+    F::QuantumFlag{EdgeMarkedFlag{T,P},D}; label=false, isAllowed=(f) -> true
 ) where {T<:Flag,D,P<:Predicate}
     # res = moebius(F; label=label)
     # map!(abs, values(res.coeff))
-    res = sum(c * zeta(f) for (f, c) in F.coeff)
+    res = sum(c * zeta(f; label=label, isAllowed=isAllowed) for (f, c) in F.coeff)
     return res
 end
 
-function zeta(F::EdgeMarkedFlag{T,P}; label=false) where {T<:Flag,P<:Predicate}
-    res = moebius(F; label=label)
+function zeta(
+    F::EdgeMarkedFlag{T,P}; label=false, isAllowed=(f) -> true
+) where {T<:Flag,P<:Predicate}
+    res = moebius(F; label=label, isAllowed=isAllowed)
     map!(abs, values(res.coeff))
     return res
 end
 
 function moebius(
-    Fs::QuantumFlag{EdgeMarkedFlag{T,P},D}; label=false
+    Fs::QuantumFlag{EdgeMarkedFlag{T,P},D}; label=false, isAllowed=(f) -> true
 ) where {T<:Flag,D,P<:Predicate}
     if length(Fs.coeff) == 0
         return QuantumFlag{T,D}()
@@ -240,13 +355,14 @@ function moebius(
         for (F2, c2) in tmp
             res += c2 * (-1)^flippedEdges * (label ? labelCanonically(F2.F) : F2.F)
 
-            for (F3, c3) in allWaysToAddOneMarked(F2)
+            for (F3, c3) in allWaysToAddOneMarked(F2; label=label)
+                !isAllowed(F3) && continue
                 # F3L = label ? labelCanonically(F3) : F3
                 # tmp2[F3L] = get(tmp2, F3L, 0) + c2 * c3
                 tmp2[F3] = get(tmp2, F3, 0) + c2 * c3
             end
         end
-        map!(x -> D(x//(flippedEdges + 1)), values(tmp2))
+        map!(x -> x/D(flippedEdges + 1), values(tmp2))
 
         if label
             empty!(tmp)

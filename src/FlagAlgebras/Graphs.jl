@@ -69,6 +69,10 @@ function permute(pred::EdgePredicate, p::AbstractVector{Int})
     return EdgePredicate(p[pred.i], p[pred.j])
 end
 
+function finalized_subgraph(P::EdgePredicate, c::Vector{Int})
+    return !issubset([P.i, P.j], c)
+end
+
 function findUnknownPredicates(
     F::Graph, fixed::Vector{U}, predLimits::Vector
 )::Vector{Vector{EdgePredicate}} where {U<:AbstractVector{Int}}
@@ -100,7 +104,7 @@ function addPredicates(G::Graph, preds::Vector{EdgePredicate})
 end
 
 # apply p to g1, then glue together
-function glue(g1::Graph, g2::Graph, p::AbstractVector{Int})::Graph
+function glue(g1::Graph, g2::Graph, p::AbstractVector{Int}; isAllowed=(f) -> true)::Graph
     n1 = size(g1)
     n2 = size(g2)
     n = max(n2, length(p) > 0 ? maximum(p) : 0)
@@ -118,7 +122,7 @@ function glue(g1::Graph, g2::Graph, p::AbstractVector{Int})::Graph
     return Graph(Symmetric(res))
 end
 
-function glue(Gs::Vararg{Graph})::Graph
+function glue(Gs::Vararg{Graph}; isAllowed=(f) -> true)::Graph
     if length(Gs) == 1
         return Gs[1]
     elseif length(Gs) == 2
@@ -262,4 +266,15 @@ function connectedComponents(G::Graph)::Vector{Graph}
         end
     end
     return [subFlag(G, findall(x->x==u, components)) for u in unique(components)]
+end
+
+function to_bernard(F::Graph)
+    n = size(F)
+    res = ""
+    for i = 1:n 
+        for j = i+1:n 
+            res *= "$(F.A[i,j] + 1) "
+        end
+    end
+    return res
 end

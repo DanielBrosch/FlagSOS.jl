@@ -1,6 +1,18 @@
 export RazborovModel, computeRazborovBasis!
 
-using SparseArrays
+using SparseArrays, SDPSymmetryReduction
+
+import SymbolicWedderburn as SW
+import AbstractPermutations as AP
+import PermutationGroups as PG
+
+struct OnInts <: SW.ByPermutations
+    translate::Dict{PG.Perm{UInt16},PG.Perm{UInt16}}
+end
+
+function SW.action(action::OnInts, p::AP.AbstractPermutation, fs::Vector{Int})
+    return [c^action.translate[p] for c in fs]
+end
 
 include("../utils/RegularRepresentation.jl")
 
@@ -12,9 +24,10 @@ A (not fully symmetry reduced) Razborov-style model. If T is an InducedFlag, the
 mutable struct RazborovModel{T<:Flag,N,D} <: AbstractFlagModel{T,N,D}
     basis::Dict{T,Vector{PartiallyLabeledFlag{T}}}
     blockSymmetry::Dict
-    sdpData::Dict{T,Dict{Union{T, String},SparseMatrixCSC{D,Int}}}
+    sdpData::Dict{T,Dict{Union{T,String},SparseMatrixCSC{D,Int}}}
     parentModel
     quotient
+    lvl::Int
 
     function RazborovModel{T,N,D}(parent=nothing) where {T<:Flag,N,D}
         return new(
@@ -23,6 +36,7 @@ mutable struct RazborovModel{T<:Flag,N,D} <: AbstractFlagModel{T,N,D}
             Dict{T,Dict{T,SparseMatrixCSC{D,Int}}}(),
             parent,
             Dict(),
+            0,
         )
     end
 
@@ -33,6 +47,7 @@ mutable struct RazborovModel{T<:Flag,N,D} <: AbstractFlagModel{T,N,D}
             Dict{T,Dict{T,SparseMatrixCSC{Int,Int}}}(),
             parent,
             Dict(),
+            0,
         )
     end
 end
@@ -53,33 +68,93 @@ end
 
 function modelSize(m::RazborovModel)
     # return Partition([m.blockSymmetry[b].n for b in keys(m.basis)])
-    return Partition(vcat([length(b) for b in values(m.basis)], [1 for _ in m.quotient]))
+    # return Partition(vcat([length(b) for b in values(m.basis)], [1 for _ in m.quotient]))
+
+    tmp = Int[]
+    for (mu, b) in m.basis
+        if haskey(m.blockSymmetry[mu], :Q)
+            tmp = vcat(tmp, [size(Q, 2) for Q in m.blockSymmetry[mu].Q])
+        else
+            tmp = vcat(tmp, length(b))
+        end
+    end
+    tmp = vcat(tmp, [1 for _ in m.quotient])
+    return Partition(tmp)
 end
 
 function modelBlockSizes(m::RazborovModel)
-    res = Dict{Any,Int}(F => length(b) for (F, b) in m.basis)
+    # res = Dict{Any,Int}(F => length(b) for (F, b) in m.basis)
+
+    res = Dict{Any,Int}()
+    for (mu, b) in m.basis
+        if haskey(m.blockSymmetry[mu], :Q)
+            for i in eachindex(m.blockSymmetry[mu].Q)
+                res[(mu, i)] = size(m.blockSymmetry[mu].Q[i], 2)
+            end
+        else
+            res[mu] = length(b)
+        end
+    end
+
     for (i, F) in enumerate(m.quotient)
         res["Q$i"] = -1
     end
     return res
 end
 
+# needsSlacks = multiply with fully labeled flags. Only needed for quadratic modules?
 function computeUnreducedRazborovBasis(
-    M::RazborovModel{T,N,D}, n, maxLabels=n
+    M::RazborovModel{T,N,D},
+    n,
+    maxLabels=n,
+    base_type=one(T);
+    maxGraphs::Int=typemax(Int),
+    needsSlacks=false,
 ) where {T<:Flag,N,D}
-    razborovBasis = Dict()
+    razborovBasis = ThreadSafeDict()
 
-    @info "Generating flags up to isomorphism..."
-    flags = generateAll(T, maxLabels, [99999])
-    @info "Splitting $(length(flags)) flags..."
+    # @info "Generating flags up to isomorphism..."
+    # flags = generateAll(T, maxLabels, [99999]; withInducedProperty = x->isAllowed(M.parentModel, x))
+    flags = if T <: PartiallyLabeledFlag
+        _generate_model_flags(
+            T,
+            n,
+            [size(base_type), 10000], M.parentModel;
+            initial_flag=T(base_type, size(base_type)),
+        )
+    else
+        flags = generateAll(
+            T,
+            maxLabels,
+            [99999];
+            withProperty=x -> isAllowed(M.parentModel, x),
+            withPropertyMarked=x -> isAllowed(M.parentModel, x),
+            limit=maxGraphs,
+        )
+    end
+    if flags == :limit
+        @info "Limit reached, stopping generation"
+        return :limit
+    end
+    # @info "Splitting $(length(flags)) flags..."
 
-    filter!(f -> isAllowed(M, f), flags)
+    flags = filter(f -> isAllowed(M, f), flags)
 
-    for Ftmp in flags
-        for m in maxLabels:-2:size(Ftmp)
+    maxLabelsSlacks = needsSlacks ? maxLabels : maxLabels - 2
+
+    Threads.@threads for Ftmp in flags
+        for m in maxLabelsSlacks:-2:size(Ftmp)
+            # for m in maxLabels:-2:size(Ftmp)
+            if T <: InducedFlag && size(Ftmp) != m
+                continue
+            end
             # @show m
             k = Int((n - m) / 2)
-            F = permute(Ftmp, 1:m) # add isolated vertices in labeled part
+            if m > 0
+                F = permute(Ftmp, 1:m) # add isolated vertices in labeled part
+            else
+                F = Ftmp
+            end
             FBlock = label(F; removeIsolated=false)[1]
             @assert size(FBlock) == m
             # @assert FBlock == label(FBlock; removeIsolated=false)[1]
@@ -90,33 +165,60 @@ function computeUnreducedRazborovBasis(
             FMarked = EdgeMarkedFlag{PartiallyLabeledFlag{T}}(
                 PartiallyLabeledFlag{T}(FExtended, m), preds
             )
-            razborovBasis[FBlock] = collect(keys(moebius(FMarked).coeff))
+            razborovBasis[FBlock] = collect(
+                keys(moebius(FMarked; isAllowed=x -> isAllowed(M.parentModel, x)).coeff)
+            )
+            # razborovBasis[FBlock] = collect(keys(moebius(FMarked; isAllowed= x -> isAllowed(M.parentModel, x.F)).coeff))
+            filter!(x -> isAllowed(M.parentModel, x.F), razborovBasis[FBlock])
+            if length(razborovBasis[FBlock]) == 0
+                delete!(razborovBasis, FBlock)
+            end
         end
     end
     return razborovBasis
 end
 
 function computeRazborovBasis!(
-    M::RazborovModel{T,N,D}, n; maxLabels=n, maxBlockSize=Inf
+    M::RazborovModel{T,N,D},
+    n::Int,
+    base_type=one(T);
+    maxLabels::Int=n,
+    maxBlockSize::Real=100_000,
+    maxGraphs::Int=100_000,
+    needsSlacks=false,
 ) where {T<:Flag,N,D}
-    razborovBasis = computeUnreducedRazborovBasis(M, n, maxLabels)
-    # display(razborovBasis)
-
+    M.lvl = n
+    razborovBasis = computeUnreducedRazborovBasis(
+        M, n, maxLabels, base_type; maxGraphs=maxGraphs, needsSlacks=needsSlacks
+    )
+    if razborovBasis == :limit
+        return :limit
+    end
     reducedBasis = Dict(mu => unique(labelCanonically.(B)) for (mu, B) in razborovBasis)
     if maxBlockSize < Inf
         filter!(x -> length(x[2]) < maxBlockSize, reducedBasis)
     end
 
-    @info "basis reduced"
-    @info "determining symmetries"
-    for (mu, B) in reducedBasis
-        @info "determining symmetry pattern for $mu"
+    # display(reducedBasis)
+
+    # @info "basis reduced"
+    # @info "determining symmetries"
+    total_mu = length(reducedBasis)
+    for (muc, (mu, B)) in enumerate(reducedBasis)
         if length(B) == 1
             M.blockSymmetry[mu] = (pattern=[1;;], gen=Any[[1]], n=1)
             continue
         end
 
+        if length(B) > 20_000
+            @warn "Too large for numerical symmetry reduction!"
+            return :limit
+        end
+
+        # @info "determining symmetry pattern for $mu of size $(length(B)) ($muc/$total_mu)"
+
         muAut = aut(mu)
+        # @show muAut
 
         newGen = []
         for p in muAut.gen
@@ -128,6 +230,8 @@ function computeRazborovBasis!(
                         permute(b.F, vcat(p, (length(p) + 1):size(b))), b.n
                     ),
                 )
+                # @show pb
+                # display.(B)
                 gen[i] = findfirst(x -> x == pb, B)
             end
             push!(newGen, gen)
@@ -146,7 +250,7 @@ function computeRazborovBasis!(
             c[2] = pos[2]
             newPos = [c]
             P[c[1], c[2]] = i
-            # P[c[2], c[1]] = i
+            P[c[2], c[1]] = i
             while !isempty(newPos)
                 ci = popfirst!(newPos)
                 for p in newGen
@@ -154,15 +258,101 @@ function computeRazborovBasis!(
                     if P[pc[1], pc[2]] == 0
                         push!(newPos, pc)
                         P[pc[1], pc[2]] = i
-                        # P[pc[2], pc[1]] = i
+                        P[pc[2], pc[1]] = i
                     end
                 end
             end
             i += 1
         end
 
-        if maximum(P) > size(P, 1) # regular representation makes things worse
-            @info "Regular representation not worth it for block $mu"
+        if false#true # block-diagonalize symbolically using SymbolicWedderburng
+            if muAut.size > 1
+                translate = Dict{PG.Perm{UInt16},PG.Perm{UInt16}}()
+                # @show muAut
+                # @show newGen
+                # @show B
+
+                G_type = generateGroup(AbstractAlgebra.Perm.(muAut.gen), muAut.size)
+                # G_flag = generateGroup(AbstractAlgebra.Perm.(newGen), muAut.size)
+
+                # @show G_type, G_flag
+
+                # translate = Dict{PG.Perm{UInt16},PG.Perm{UInt16}}(
+                #     # PG.Perm(p.d) => PG.Perm(q.d) for (p, q) in zip(G_type, G_flag)
+                # )
+
+                for p in G_type
+                    gen = zeros(Int, length(B))
+                    for (i, b) in enumerate(B)
+                        # @assert length(p) == b.n
+                        pb = labelCanonically(
+                            PartiallyLabeledFlag{T}(
+                                permute(b.F, vcat(p.d, (length(p.d) + 1):size(b))), b.n
+                            ),
+                        )
+                        # @show pb
+                        # display.(B)
+                        gen[i] = findfirst(x -> x == pb, B)
+                    end
+                    translate[PG.Perm(p.d)] = PG.Perm(gen)#^(-1)
+                end
+
+                total = length(B)
+                action = OnInts(translate)
+                G = PG.PermGroup(collect(keys(translate))...)
+                # @show type, G
+                # display(translate)
+
+                # reductions_complex[type] = SW.symmetry_adapted_basis(G, action, [[i] for i in 1:total])
+                # @info "Starting SymbolicWedderburn"
+                sym_basis = SW.symmetry_adapted_basis(
+                    Float64, G, action, [[i] for i in 1:total]
+                )
+
+                Q = [b.basis' for b in sym_basis]
+                # println("$(length(B)) => $([size(q,2) for q in Q])")
+
+                M.blockSymmetry[mu] = (
+                    pattern=P, gen=newGen, Q=Q, n=maximum(P), fullPattern=P
+                )
+            else
+                M.blockSymmetry[mu] = (pattern=P, gen=newGen)
+            end
+
+        elseif false#true # block-diagonalize numerically using SDPSymmetryReduction
+            # @show P
+            # @show SDPSymmetryReduction.Partition{Int}(P)
+
+            # @info "Running SDPSymmetryReduction"
+
+            part = SDPSymmetryReduction.Partition{Int}(P)
+
+            if aut(mu).size == 1
+                Q = [Matrix{Float64}(I, size(P))]
+            else
+                Q = SDPSymmetryReduction.diagonalize(Float64, part)
+            end
+            # basisImage = SDPSymmetryReduction.basis_image_thr(Q, part)
+            # symmetrizedRepr = Dict()
+            # for i in 1:SDPSymmetryReduction.dim(part)
+            #     c = findfirst(x -> x == i, P)
+            #     j = P[c[2], c[1]]
+
+            #     ind = min(i, j)
+
+            #     if !haskey(symmetrizedRepr, ind)
+            #         symmetrizedRepr[ind] = basisImage[i]
+            #     else
+            #         symmetrizedRepr[ind] += basisImage[i]
+            #     end
+            # end
+
+            M.blockSymmetry[mu] = (
+                pattern=P, gen=newGen, Q=Q, n=SDPSymmetryReduction.dim(part), fullPattern=P
+            )
+
+        elseif true#maximum(P) > size(P, 1) # regular representation makes things worse
+            # @info "Regular representation not worth it for block $mu"
             symmetrize = Dict()
             ind = 1
             for i in 1:maximum(P)
@@ -179,10 +369,10 @@ function computeRazborovBasis!(
             # @info "Cannot reduce $mu from $(size(P,1)) (squared $(size(P,1)^2))to $(maximum(P)) " 
         else # regular representation makes things better
             # reg, factors = regularRepresentation(P)
-            @info "Computing regular representation for block $mu"
+            # @info "Computing regular representation for block $mu"
             reg = regularRepresentation(P)
             # @show factors
-            @info "Symmetrizing regular representation for block $mu"
+            # @info "Symmetrizing regular representation for block $mu"
             symmetrizedReg = Dict()
             # for (i, B) in reg
             #     @show i
@@ -213,7 +403,7 @@ function computeRazborovBasis!(
         end
         # M.blockSymmetry[mu] = (pattern=P, gen=newGen)
     end
-    @info "Block symmetries found"
+    # @info "Block symmetries found"
 
     # @info "Computing regular representation, if advantageous"
 
@@ -221,11 +411,86 @@ function computeRazborovBasis!(
     return reducedBasis#, blockSizes
 end
 
-function computeSDP!(m::RazborovModel{T,N,D}, reservedVerts::Int) where {T,N,D}
-    m.sdpData = Dict()
+# Sampling removes the extension labels, so a simultaneous permutation of those
+# labels in both factors does not change the result. Match the sampler's type
+# convention and flatten any nested label wrapper before looking up products.
+function _canonical_sampling_basis(basis, base_type)
+    _, _, p = _label_sampling_type(type(first(basis)), size(base_type))
+    flags = [
+        labelCanonically(PartiallyLabeledFlag(
+            permute(F.F, vcat(p, (F.n+1):size(F))), F.n,
+        )) for F in basis
+    ]
+    return (base_type=base_type, flags=flags)
+end
+
+_razborov_sampling_basis(basis) = nothing
+
+function _razborov_sampling_basis(
+    basis::Vector{PartiallyLabeledFlag{InducedFlag{T,true}}}
+) where {T}
+    isempty(basis) && return nothing
+    return _canonical_sampling_basis(basis, one(InducedFlag{T,true}))
+end
+
+function _razborov_sampling_basis(
+    basis::Vector{PartiallyLabeledFlag{PartiallyLabeledFlag{InducedFlag{T,true}}}}
+) where {T}
+    isempty(basis) && return nothing
+    base_type = type(first(basis).F)
+    flat_basis = [PartiallyLabeledFlag(F.F.F, F.n) for F in basis]
+    return _canonical_sampling_basis(flat_basis, base_type)
+end
+
+# Each sampled outer flag occurs in many products. Convert its downward image
+# once; in particular, avoid repeating canonical labeling and unlabel factors.
+function _convert_sampling_product(product::QuantumFlag, ::Type{T}, output_cache) where {T}
+    result = QuantumFlag{T,Rational{Int}}()
+    for (F, c) in product.coeff
+        image = get!(output_cache, F) do
+            labelCanonically(QuantumFlag{T}(1 // 1 * F))
+        end
+        for (G, d) in image.coeff
+            result.coeff[G] = get(result.coeff, G, 0 // 1) + c * d
+        end
+    end
+    filter!(p -> !iszero(p.second), result.coeff)
+    return result
+end
+
+"""
+    computeSDP!(m::RazborovModel, reservedVerts; use_downwards=true)
+
+Compute SDP coefficients. Induced flags up to isomorphism share a downwards
+sampling pass across extension types, including bases with retained labels.
+Set `use_downwards=false` to use fixed-type sampling for comparison.
+"""
+function computeSDP!(
+    m::RazborovModel{T,N,D}, reservedVerts::Int; use_downwards=true
+) where {T,N,D}
+    sdpData = Dict()
+    # m.sdpData = Dict()
+    sampling_cache = m.parentModel isa FlagModel ? m.parentModel.glue_cache : Dict()
+    population = N == :limit ? N : N - reservedVerts
+    sampling_bases = Dict()
+    max_type_sizes = Dict()
+    sampling_outputs = Dict{PartiallyLabeledFlag,QuantumFlag{T,Rational{Int}}}()
+    allowed_flags = Dict{T,Bool}()
+    if use_downwards
+        for (mu, B) in m.basis
+            sampled = _razborov_sampling_basis(B)
+            sampled === nothing && continue
+            sampling_bases[mu] = sampled
+            base = sampled.base_type
+            max_type_sizes[base] = max(get(max_type_sizes, base, 0), maximum(F.n for F in B))
+        end
+    end
 
     for (muc, (mu, B)) in enumerate(m.basis)
-        @show muc, maximum(m.blockSymmetry[mu].pattern), length(B), mu
+        sampling_basis = get(sampling_bases, mu, nothing)
+        basis_factors = isInducedFlag(T) && is_up_to_iso(T) ? up_to_iso_fact.(B) : nothing
+        # print("Computing block $muc  / $(length(m.basis))         ")
+        # @show muc, maximum(m.blockSymmetry[mu].pattern), length(B), mu
 
         # mu == Hypergraph{3,5}(zeros(Bool, 0,6))
 
@@ -248,7 +513,7 @@ function computeSDP!(m::RazborovModel{T,N,D}, reservedVerts::Int) where {T,N,D}
 
         maxP = maximum(P.pattern)
         for s in 1:maxP
-            print("$s / $maxP      \r")
+            print("Computing block $muc  / $(length(m.basis)) ... $s / $maxP      \r")
             c = findfirst(x -> x == s, P.pattern)
             if P.pattern[c[2], c[1]] < s
                 continue
@@ -258,31 +523,30 @@ function computeSDP!(m::RazborovModel{T,N,D}, reservedVerts::Int) where {T,N,D}
             a = B[i]
             b = B[j]
 
-            n1 = size(a)
-            n2 = size(b)
-            k = a.n
-
-            newSize = k + (n1 - k) + (n2 - k)
-            p = collect(1:newSize)
-            p[(k + 1):n1] = (n2 + 1):newSize
-
-            T1 = a.F
-            p1 = p[1:size(a.F)]
-            p1 = vcat(p1, setdiff(1:newSize, p1))
-
-            T2 = b.F
-            p2 = 1:size(b.F)
-
-            p2Inv = [findfirst(x -> x == i, p2) for i in 1:n2]
-            p2Inv = vcat(p2Inv, setdiff(1:newSize, p2Inv))
-            p1Fin = p2Inv[p1]
-            p1Fin = vcat(p1Fin, setdiff(1:newSize, p1Fin))
-
-            @views sort!(p1Fin[(n1 + 1):end])
-
-            p1Fin = Int.(p1Fin)
-
             if !isInducedFlag(T) # Apply Moebius transform on labels
+                n1 = size(a)
+                n2 = size(b)
+                k = a.n
+
+                newSize = k + (n1 - k) + (n2 - k)
+                p = collect(1:newSize)
+                p[(k + 1):n1] = (n2 + 1):newSize
+
+                T1 = a.F
+                p1 = p[1:size(a.F)]
+                p1 = vcat(p1, setdiff(1:newSize, p1))
+
+                T2 = b.F
+                p2 = 1:size(b.F)
+
+                p2Inv = [findfirst(x -> x == i, p2) for i in 1:n2]
+                p2Inv = vcat(p2Inv, setdiff(1:newSize, p2Inv))
+                p1Fin = p2Inv[p1]
+                p1Fin = vcat(p1Fin, setdiff(1:newSize, p1Fin))
+
+                @views sort!(p1Fin[(n1 + 1):end])
+
+                p1Fin = Int.(p1Fin)
                 if N == :limit
                     t = one(D) * glueFinite(N, T1, T2, p1Fin; labelFlags=false)
                 else
@@ -306,17 +570,34 @@ function computeSDP!(m::RazborovModel{T,N,D}, reservedVerts::Int) where {T,N,D}
                 # t = labelCanonically(t)
 
             else
-                if N == :limit
-                    # @show a
-                    # @show b
-                    # @show mu
-                    # @show T1
-                    # @show T2
-                    # @show p1Fin
-                    t = glueFinite(N, T1, T2, p1Fin; labelFlags=true)
-                    # @show t
+                if sampling_basis === nothing
+                    t = glueFinite(
+                        population, a, b; labelFlags=true, base_model=m.parentModel
+                    )
+                    t = labelCanonically(unlabel(t))
                 else
-                    t = glueFinite(N - reservedVerts, T1, T2, p1Fin; labelFlags=true)
+                    base_type = sampling_basis.base_type
+                    degree = size(a) + size(b) - a.n
+                    balanced = size(a) == size(b)
+                    max_type_size = min(degree, max_type_sizes[base_type])
+                    cache_key = (
+                        :sample_coefficients_downwards, typeof(base_type), degree,
+                        base_type, population, balanced, max_type_size,
+                    )
+                    products = get!(sampling_cache, cache_key) do
+                        sample_coefficients_downwards(
+                            typeof(base_type), degree, base_type;
+                            N=population, only_balanced=balanced, base_model=m.parentModel,
+                            max_type_size=max_type_size,
+                        )[3]
+                    end
+                    pair = (sampling_basis.flags[i], sampling_basis.flags[j])
+                    product = get(products, pair, nothing)
+                    t = product === nothing ? QuantumFlag{T,Rational{Int}}() :
+                        _convert_sampling_product(product, T, sampling_outputs)
+                end
+                if is_up_to_iso(T)
+                    t = (basis_factors[i] * basis_factors[j]) * t
                 end
                 # @show t
                 # t = labelCanonically(t)
@@ -324,14 +605,19 @@ function computeSDP!(m::RazborovModel{T,N,D}, reservedVerts::Int) where {T,N,D}
             end
 
             for (F, d) in t.coeff
-                if !haskey(m.sdpData, F)
-                    m.sdpData[F] = Dict()
+                allowed = get!(allowed_flags, F) do
+                    isAllowed(m.parentModel, F)
                 end
-                if !haskey(m.sdpData[F], mu)
+                allowed || continue
+                if !haskey(sdpData, F)
+                    sdpData[F] = Dict()
+                end
+                # if !haskey(P, :Q)
+                if !haskey(sdpData[F], mu)
                     if haskey(P, :reg)
-                        m.sdpData[F][mu] = zeros(Float64, P.n, P.n)
+                        sdpData[F][mu] = spzeros(D, P.n, P.n)
                     else
-                        m.sdpData[F][mu] = zeros(Rational{Int}, length(B), length(B))
+                        sdpData[F][mu] = spzeros(D, length(B), length(B))
                     end
                 end
                 if haskey(P, :reg)
@@ -341,22 +627,55 @@ function computeSDP!(m::RazborovModel{T,N,D}, reservedVerts::Int) where {T,N,D}
                     # if t != s 
                     #     A += Int.(P.pattern .== t)
                     # end
-                    # m.sdpData[F][mu] .+= (norm(A) / norm(P.reg[s])) * d*P.reg[s]#*factor
-                    m.sdpData[F][mu] .+= d * P.reg[s]#*factor
+                    # sdpData[F][mu] .+= (norm(A) / norm(P.reg[s])) * d*P.reg[s]#*factor
+                    sdpData[F][mu] .+= d * P.reg[s]#*factor
                 else
-                    m.sdpData[F][mu][P.pattern .== s] .= d
+                    sdpData[F][mu][P.pattern .== s] .= d
                 end
+                # else # Symmetry reduction: basis change matrices in P.Q
+                # @show P.Q
+                # end
             end
         end
     end
 
+    # Apply block-diagonalization from symmetry reduction
+    blockDiagonalData = Dict()
+    for (F, Bs) in sdpData
+        blockDiagonalData[F] = Dict()
+        for (mu, B) in Bs
+            P = m.blockSymmetry[mu]
+            if haskey(P, :Q)
+                for i in eachindex(P.Q)
+                    BQi = sparse(SDPSymmetryReduction.conjugate(B, P.Q[i]))
+                    blockDiagonalData[F]["($mu, $i)"] = BQi
+                end
+            else
+                blockDiagonalData[F][mu] = B
+            end
+        end
+    end
+
+    # m.sdpData = sdpData
+    m.sdpData = blockDiagonalData
+
     if isInducedFlag(T)# <: InducedFlag
         # Eliminate linear dependencies 
-        @info "Eliminating linear dependencies"
+        # @info "Eliminating linear dependencies"
 
-        Fs::Vector{T} = sort(collect(keys(m.sdpData)); by=size)
-        n = maximum(size.(keys(m.sdpData)))
-        union!(Fs, generateAll(T, n, [99999]))
+        # Fs::Vector{T} = sort(collect(keys(m.sdpData)); by=size)
+        # n = maximum(size.(keys(m.sdpData)))
+        # # union!(Fs, generateAll(T, n, [99999]))
+        # union!(
+        #     Fs,
+        #     generateAll(
+        #         T,
+        #         n,
+        #         [99999];
+        #         withProperty=x -> isAllowed(m.parentModel, x),
+        #         withPropertyMarked=x -> isAllowed(m.parentModel, x),
+        #     ),
+        # )
 
         # expandedFs = T[]
         # for F in Fs
@@ -366,20 +685,20 @@ function computeSDP!(m::RazborovModel{T,N,D}, reservedVerts::Int) where {T,N,D}
         # end
 
         # reduction = quotient(expandedFs, x -> isAllowed(m.parentModel, x))
-        reduction = quotient(Fs, x -> isAllowed(m.parentModel, x))
+        # reduction = []#quotient(Fs, x -> isAllowed(m.parentModel, x))
 
-        display(reduction)
+        # display(reduction)
 
-        m.quotient = reduction
+        # m.quotient = reduction
 
-        for (i, F) in enumerate(m.quotient)
-            for (G,c) in F.coeff
-                if !haskey(m.sdpData, G)
-                    m.sdpData[G] = Dict() 
-                end
-                m.sdpData[G]["Q$i"] = D[c;;]
-            end
-        end
+        # for (i, F) in enumerate(m.quotient)
+        #     for (G, c) in F.coeff
+        #         if !haskey(m.sdpData, G)
+        #             m.sdpData[G] = Dict()
+        #         end
+        #         m.sdpData[G]["Q$i"] = D[c;;]
+        #     end
+        # end
 
         # for i in size(reduction, 1):-1:1
         #     j = findlast(x -> !iszero(x), reduction[i, :])
@@ -446,6 +765,7 @@ function computeSDP!(m::RazborovModel{T,N,D}, reservedVerts::Int) where {T,N,D}
         # end
     end
 
+    println()
     @info "Razborov computation done"
 
     return m.sdpData
@@ -460,59 +780,59 @@ function buildJuMPModel(m::RazborovModel, replaceBlocks=Dict(), jumpModel=Model(
 
     for (mu, n) in b
         if n > 0
-            P = m.blockSymmetry[mu].pattern
-            name = "y[$mu]"
-            # t = maximum(P)
-            t = m.blockSymmetry[mu].n
-            if haskey(m.blockSymmetry[mu], :reg)
-                reg = m.blockSymmetry[mu].reg
-                y = @variable(jumpModel, [keys(reg)], base_name = name)
-                AT = typeof(1 * y[1])
+            # P = m.blockSymmetry[mu].pattern
+            # name = "y[$mu]"
+            # # t = maximum(P)
+            # t = m.blockSymmetry[mu].n
+            # if haskey(m.blockSymmetry[mu], :reg)
+            #     reg = m.blockSymmetry[mu].reg
+            #     y = @variable(jumpModel, [keys(reg)], base_name = name)
+            #     AT = typeof(1 * y[1])
 
-                # Y[mu] = zeros(AT, t, t)
-                # for s in keys(reg)
-                #     Y[mu] .+= reg[s]*y[s]
-                # end
-                Y[mu] = sum(reg[s] * y[s] for s in keys(reg))
-                if size(P, 1) > 1
-                    constraints[name] = @constraint(jumpModel, Y[mu] in PSDCone())
+            #     # Y[mu] = zeros(AT, t, t)
+            #     # for s in keys(reg)
+            #     #     Y[mu] .+= reg[s]*y[s]
+            #     # end
+            #     Y[mu] = sum(reg[s] * y[s] for s in keys(reg))
+            #     if size(P, 1) > 1
+            #         constraints[name] = @constraint(jumpModel, Y[mu] in PSDCone())
+            #     else
+            #         constraints[name] = @constraint(jumpModel, Y[mu] .>= 0)
+            #     end
+            # else
+            # numVars = maximum(P)
+            # y = @variable(jumpModel, [1:numVars], base_name = name)
+            # AT = typeof(1 * y[1])
+
+            # Y[mu] = zeros(AT, t, t)
+            # # Y[mu] = zeros(AT, size(P))
+            # for s in 1:numVars
+            #     Y[mu][P .== s] .+= y[s]
+            # end
+
+            # Y[mu] = sum((P .== s) * y[s] for s in 1:numVars)
+            # # Y[mu] = @variable(jumpModel, [1:size(P,1),1:size(P,1)], PSD)
+            # if size(P, 1) > 1
+            #     constraints[name] = @constraint(jumpModel, Y[mu] in PSDCone())
+            # else
+            #     constraints[name] = @constraint(jumpModel, Y[mu] .>= 0)
+            # end
+
+            Y[mu] = get(replaceBlocks, mu) do
+                name = "Y$mu"
+                if n > 1
+                    v = @variable(jumpModel, [1:n, 1:n], Symmetric, base_name = name)
+                    constraints[name] = @constraint(jumpModel, v in PSDCone())
+                    return v
                 else
-                    constraints[name] = @constraint(jumpModel, Y[mu] .>= 0)
+                    v = @variable(jumpModel, [1:1, 1:1], Symmetric, base_name = name)
+                    constraints[name] = @constraint(jumpModel, v .>= 0)
+                    return v
                 end
-            else
-                # numVars = maximum(P)
-                # y = @variable(jumpModel, [1:numVars], base_name = name)
-                # AT = typeof(1 * y[1])
-
-                # Y[mu] = zeros(AT, t, t)
-                # # Y[mu] = zeros(AT, size(P))
-                # for s in 1:numVars
-                #     Y[mu][P .== s] .+= y[s]
                 # end
-
-                # Y[mu] = sum((P .== s) * y[s] for s in 1:numVars)
-                # # Y[mu] = @variable(jumpModel, [1:size(P,1),1:size(P,1)], PSD)
-                # if size(P, 1) > 1
-                #     constraints[name] = @constraint(jumpModel, Y[mu] in PSDCone())
-                # else
-                #     constraints[name] = @constraint(jumpModel, Y[mu] .>= 0)
-                # end
-
-                Y[mu] = get(replaceBlocks, mu) do
-                    name = "Y$mu"
-                    if n > 1
-                        v = @variable(jumpModel, [1:n, 1:n], Symmetric, base_name = name)
-                        constraints[name] = @constraint(jumpModel, v in PSDCone())
-                        return v
-                    else
-                        v = @variable(jumpModel, [1:1, 1:1], Symmetric, base_name = name)
-                        constraints[name] = @constraint(jumpModel, v .>= 0)
-                        return v
-                    end
-                end
             end
         else
-            y = @variable(jumpModel, [1:1,1:1], base_name = mu)
+            y = @variable(jumpModel, [1:1, 1:1], base_name = mu)
             Y[mu] = y
             # i = parse(Int,mu[2:end])
             # for (G, c) in m.quotient[i].coeff
@@ -660,7 +980,7 @@ function computeUnreducedRazborovBasis(
             end
         end
     end
-    @show keys(razborovBasis)
+    # @show keys(razborovBasis)
     return razborovBasis
 end
 
@@ -676,6 +996,7 @@ function roundResults(
 
     for (mu, b) in blocks
         if mu isa String
+            # @show mu, b
             # ex[mu] = rationalize(BigInt, value(b); tol=prec)#; digits = digits)
             ex[mu] = roundDen(value(b))
         else
@@ -686,7 +1007,7 @@ function roundResults(
     return ex
 end
 
-function verifySOS(m::RazborovModel, sol::Dict; io::IO=stdout)
+function verifySOS(m::RazborovModel{T,N,D}, sol::Dict; io::IO=stdout) where {T,N,D}
     if io !== nothing
         println(io, "Flagmatic model")
 
@@ -764,9 +1085,9 @@ function verifySOS(m::RazborovModel, sol::Dict; io::IO=stdout)
     end
 
     res = sum(m.sdpData) do (G, B)
-        if mu isa String 
-            return BigInt(0)//1
-        end
+        # if mu isa String
+        #     return BigInt(0)//1
+        # end
         sum(B) do (mu, b)
             if haskey(sol, mu)
                 psd = sol[mu] isa Matrix ? sol[mu] : sol[mu].psd
@@ -777,7 +1098,7 @@ function verifySOS(m::RazborovModel, sol::Dict; io::IO=stdout)
         end
     end
 
-    res += sum(enumerate(m.quotient)) do (i, F)
+    res += sum(enumerate(m.quotient); init=0//1 * one(T)) do (i, F)
         Rational{BigInt}(get(sol, "Q$i", 0//1)) * F
     end
 
