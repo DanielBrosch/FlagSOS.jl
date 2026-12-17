@@ -15,6 +15,7 @@ function SW.action(action::OnInts, p::AP.AbstractPermutation, fs::Vector{Int})
 end
 
 include("../utils/RegularRepresentation.jl")
+include("../utils/CoherentReduction.jl")
 
 """
     RazborovModel{T<:Flag, N, D} <: AbstractFlagModel{T, N, D}
@@ -24,7 +25,7 @@ A (not fully symmetry reduced) Razborov-style model. If T is an InducedFlag, the
 mutable struct RazborovModel{T<:Flag,N,D} <: AbstractFlagModel{T,N,D}
     basis::Dict{T,Vector{PartiallyLabeledFlag{T}}}
     blockSymmetry::Dict
-    sdpData::Dict{T,Dict{Union{T,String},SparseMatrixCSC{D,Int}}}
+    sdpData::Dict{T,Dict{Union{T,String,Tuple{T,Int}},SparseMatrixCSC{D,Int}}}
     parentModel
     quotient
     lvl::Int
@@ -186,6 +187,7 @@ function computeRazborovBasis!(
     maxBlockSize::Real=100_000,
     maxGraphs::Int=100_000,
     needsSlacks=false,
+    coherent::Bool=false,
 ) where {T<:Flag,N,D}
     M.lvl = n
     razborovBasis = computeUnreducedRazborovBasis(
@@ -220,7 +222,8 @@ function computeRazborovBasis!(
         muAut = aut(mu)
         # @show muAut
 
-        newGen = []
+        index = Dict(b => i for (i, b) in enumerate(B))
+        newGen = Vector{Int}[]
         for p in muAut.gen
             gen = zeros(Int, length(B))
             for (i, b) in enumerate(B)
@@ -230,9 +233,7 @@ function computeRazborovBasis!(
                         permute(b.F, vcat(p, (length(p) + 1):size(b))), b.n
                     ),
                 )
-                # @show pb
-                # display.(B)
-                gen[i] = findfirst(x -> x == pb, B)
+                gen[i] = index[pb]
             end
             push!(newGen, gen)
         end
@@ -240,29 +241,16 @@ function computeRazborovBasis!(
         # @show muAut
         # @show length(newGen)
 
-        P = zeros(Int, length(B), length(B))
-        i = 1
-        c = [1, 1]
-        while true
-            pos = findnext(x -> x == 0, P, CartesianIndex{2}(c...))
-            pos === nothing && break
-            c[1] = pos[1]
-            c[2] = pos[2]
-            newPos = [c]
-            P[c[1], c[2]] = i
-            P[c[2], c[1]] = i
-            while !isempty(newPos)
-                ci = popfirst!(newPos)
-                for p in newGen
-                    pc = p[ci]
-                    if P[pc[1], pc[2]] == 0
-                        push!(newPos, pc)
-                        P[pc[1], pc[2]] = i
-                        P[pc[2], pc[1]] = i
-                    end
-                end
+        P = _pair_orbits(length(B), newGen; symmetric=true)
+        if coherent
+            full = _pair_orbits(length(B), newGen)
+            sym = (pattern=P, gen=newGen, n=length(B), fullPattern=full)
+            if length(unique(diag(full))) < length(B)
+                Q = _coherent_reduction(full)
+                sym = merge(sym, (Q=Q,))
             end
-            i += 1
+            M.blockSymmetry[mu] = sym
+            continue
         end
 
         if false#true # block-diagonalize symbolically using SymbolicWedderburng
@@ -351,22 +339,8 @@ function computeRazborovBasis!(
                 pattern=P, gen=newGen, Q=Q, n=SDPSymmetryReduction.dim(part), fullPattern=P
             )
 
-        elseif true#maximum(P) > size(P, 1) # regular representation makes things worse
-            # @info "Regular representation not worth it for block $mu"
-            symmetrize = Dict()
-            ind = 1
-            for i in 1:maximum(P)
-                if !haskey(symmetrize, i)
-                    symmetrize[i] = ind
-                    c = findfirst(x -> x == i, P)
-                    j = P[c[2], c[1]]
-                    symmetrize[j] = ind
-                    ind += 1
-                end
-            end
-            P2 = [symmetrize[i] for i in P]
-            M.blockSymmetry[mu] = (pattern=P2, gen=newGen, n=size(P, 1), fullPattern=P)
-            # @info "Cannot reduce $mu from $(size(P,1)) (squared $(size(P,1)^2))to $(maximum(P)) " 
+        elseif true # The product pattern already identifies transposes.
+            M.blockSymmetry[mu] = (pattern=P, gen=newGen, n=size(P, 1), fullPattern=P)
         else # regular representation makes things better
             # reg, factors = regularRepresentation(P)
             # @info "Computing regular representation for block $mu"
@@ -507,14 +481,20 @@ function computeSDP!(
                 end
             end
             P = (pattern=M, n=n, fullPattern=M)
+            m.blockSymmetry[mu] = P
         else
             P = m.blockSymmetry[mu]
         end
 
         maxP = maximum(P.pattern)
+        images = haskey(P, :Q) ? _congruence_images(P.pattern, P.Q, D) : nothing
+        representatives = Vector{CartesianIndex{2}}(undef, maxP)
+        for pos in reverse(CartesianIndices(P.pattern))
+            representatives[P.pattern[pos]] = pos
+        end
         for s in 1:maxP
             print("Computing block $muc  / $(length(m.basis)) ... $s / $maxP      \r")
-            c = findfirst(x -> x == s, P.pattern)
+            c = representatives[s]
             if P.pattern[c[2], c[1]] < s
                 continue
             end
@@ -612,52 +592,31 @@ function computeSDP!(
                 if !haskey(sdpData, F)
                     sdpData[F] = Dict()
                 end
-                # if !haskey(P, :Q)
-                if !haskey(sdpData[F], mu)
-                    if haskey(P, :reg)
+                if images !== nothing
+                    for (k, u, v, value) in images[s]
+                        key = (mu, k)
+                        block = get!(sdpData[F], key) do
+                            n = size(P.Q[k], 2)
+                            spzeros(D, n, n)
+                        end
+                        block[u, v] += d * value
+                        u == v || (block[v, u] = block[u, v])
+                    end
+                else
+                    if !haskey(sdpData[F], mu)
                         sdpData[F][mu] = spzeros(D, P.n, P.n)
+                    end
+                    if haskey(P, :reg)
+                        sdpData[F][mu] .+= d * P.reg[s]
                     else
-                        sdpData[F][mu] = spzeros(D, length(B), length(B))
+                        sdpData[F][mu][P.pattern .== s] .= d
                     end
                 end
-                if haskey(P, :reg)
-                    # factor = P.pattern[c[2], c[1]] == s ? 1 : 2
-                    # t = P.pattern[c[2], c[1]]
-                    # A = Int.(P.pattern .== s)
-                    # if t != s 
-                    #     A += Int.(P.pattern .== t)
-                    # end
-                    # sdpData[F][mu] .+= (norm(A) / norm(P.reg[s])) * d*P.reg[s]#*factor
-                    sdpData[F][mu] .+= d * P.reg[s]#*factor
-                else
-                    sdpData[F][mu][P.pattern .== s] .= d
-                end
-                # else # Symmetry reduction: basis change matrices in P.Q
-                # @show P.Q
-                # end
             end
         end
     end
 
-    # Apply block-diagonalization from symmetry reduction
-    blockDiagonalData = Dict()
-    for (F, Bs) in sdpData
-        blockDiagonalData[F] = Dict()
-        for (mu, B) in Bs
-            P = m.blockSymmetry[mu]
-            if haskey(P, :Q)
-                for i in eachindex(P.Q)
-                    BQi = sparse(SDPSymmetryReduction.conjugate(B, P.Q[i]))
-                    blockDiagonalData[F]["($mu, $i)"] = BQi
-                end
-            else
-                blockDiagonalData[F][mu] = B
-            end
-        end
-    end
-
-    # m.sdpData = sdpData
-    m.sdpData = blockDiagonalData
+    m.sdpData = sdpData
 
     if isInducedFlag(T)# <: InducedFlag
         # Eliminate linear dependencies 
@@ -1007,7 +966,85 @@ function roundResults(
     return ex
 end
 
+# Display the same rows that entered the coefficient calculation, including
+# the fixed-order scaling for densities indexed up to isomorphism.
+function _razborov_rows(m::RazborovModel{T}, key) where {T}
+    mu = key isa Tuple ? first(key) : key
+    rows = m.basis[mu]
+    if isInducedFlag(T) && is_up_to_iso(T)
+        rows = [up_to_iso_fact(F) * F for F in rows]
+    end
+    key isa Tuple || return rows
+    k = last(key)
+    Q = m.blockSymmetry[mu].Q[k]
+    return [
+        sum(nonzeros(Q)[p] * rows[rowvals(Q)[p]] for p in nzrange(Q, j))
+        for j in axes(Q, 2)
+    ]
+end
+
+function _razborov_psd(entry)
+    psd = hasproperty(entry, :psd) ? entry.psd : entry
+    return psd isa Number ? [psd;;] : psd
+end
+
+# A certificate can supply a rational Gram matrix directly, also for a
+# singular block. A zero Schur pivot is allowed only with a zero column.
+function _razborov_ispsd(A)
+    issymmetric(A) && all(isfinite, A) || return false
+    M = Matrix{Rational{BigInt}}(A)
+    for k in axes(M, 1)
+        p = M[k,k]
+        p < 0 && return false
+        tail = (k+1):size(M, 1)
+        v = view(M, tail, k)
+        if iszero(p)
+            iszero(v) || return false
+        else
+            for j in tail, i in j:size(M,1)
+                M[i,j] -= M[i,k] * M[j,k] / p
+            end
+        end
+    end
+    return true
+end
+
+function _check_razborov_grams(m, sol)
+    sizes = modelBlockSizes(m)
+    for (key, entry) in sol
+        haskey(sizes, key) || throw(ArgumentError("unknown block $key"))
+        key isa String && continue  # free quotient variable
+        A = _razborov_psd(entry)
+        n = sizes[key]
+        size(A) == (n, n) || throw(DimensionMismatch("expected a $n by $n Gram for $key"))
+        if hasproperty(entry, :chol)
+            C = Rational{BigInt}.(entry.chol)
+            all(isfinite, C) && C * C' == A ||
+                throw(ArgumentError("Gram factor does not match block $key"))
+        else
+            _razborov_ispsd(A) || throw(ArgumentError("indefinite Gram in block $key"))
+        end
+    end
+    return nothing
+end
+
+function _razborov_gram_sum(::Type{T}, data, sol) where {T<:Flag}
+    Q = Rational{BigInt}
+    gram = Dict(key => Q.(_razborov_psd(Y)) for (key,Y) in sol if !(key isa String))
+    result = QuantumFlag{T,Q}()
+    for (G, blocks) in data
+        c = zero(Q)
+        for (key, A) in blocks
+            haskey(gram, key) || continue
+            c += dot(gram[key], A)
+        end
+        iszero(c) || (result.coeff[G] = c)
+    end
+    return result
+end
+
 function verifySOS(m::RazborovModel{T,N,D}, sol::Dict; io::IO=stdout) where {T,N,D}
+    _check_razborov_grams(m, sol)
     if io !== nothing
         println(io, "Flagmatic model")
 
@@ -1017,23 +1054,21 @@ function verifySOS(m::RazborovModel{T,N,D}, sol::Dict; io::IO=stdout) where {T,N
             end
 
             println(io, "\nBlock of type $mu with flags:")
-            println.(io, m.basis[mu])
+            rows = _razborov_rows(m, mu)
+            println.(io, rows)
 
             println(io, "PSD matrix:")
-            psd = sol[mu] isa Matrix ? sol[mu] : sol[mu].psd
+            psd = _razborov_psd(sol[mu])
             show(io, "text/plain", psd)
             println(io)
-            if !(sol[mu] isa Matrix) && size(sol[mu].psd, 1) > 1
+            if hasproperty(sol[mu], :chol)
                 println(io, "With Cholesky factorization:")
                 show(io, "text/plain", sol[mu].chol)
                 println(io)
             end
 
             println(io, "Nonzero flag products:")
-            n = size(m.basis[mu], 1)
-            # @show mu
-            # @show sol[mu]
-            psd = sol[mu] isa Matrix ? sol[mu] : sol[mu].psd
+            n = length(rows)
             for i in 1:n
                 for j in i:n
                     if !iszero(psd[i, j])
@@ -1044,12 +1079,12 @@ function verifySOS(m::RazborovModel{T,N,D}, sol::Dict; io::IO=stdout) where {T,N
                                 return BigInt(0)//1 * G
                             end
                         end
+                        weight = (i == j ? 1 : 2) * Rational{BigInt}(psd[i,j])
                         print(
                             io,
-                            "Product at $((i,j)) is $(psd[i,j]) ⋅ $(m.basis[mu][i]) ⋅ $(m.basis[mu][j]) ",
+                            "Product at $((i,j)) is $weight ⋅ ($(rows[i])) ⋅ ($(rows[j])) ",
                         )
-                        # println(io, "$(psd[i,j]) ⋅ ($tmp)")
-                        println(io, "=$(Rational{BigInt}(psd[i,j])*tmp)")
+                        println(io, "=$(weight*tmp)")
                     end
                 end
             end
@@ -1084,19 +1119,7 @@ function verifySOS(m::RazborovModel{T,N,D}, sol::Dict; io::IO=stdout) where {T,N
         end
     end
 
-    res = sum(m.sdpData) do (G, B)
-        # if mu isa String
-        #     return BigInt(0)//1
-        # end
-        sum(B) do (mu, b)
-            if haskey(sol, mu)
-                psd = sol[mu] isa Matrix ? sol[mu] : sol[mu].psd
-                return dot(Rational{BigInt}.(psd), b) * G
-            else
-                return BigInt(0)//1 * G
-            end
-        end
-    end
+    res = _razborov_gram_sum(T, m.sdpData, sol)
 
     res += sum(enumerate(m.quotient); init=0//1 * one(T)) do (i, F)
         Rational{BigInt}(get(sol, "Q$i", 0//1)) * F

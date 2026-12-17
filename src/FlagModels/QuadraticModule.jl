@@ -392,7 +392,14 @@ function verifySOS(
     println(io, "With base model:")
     res = verifySOS(m.baseModel, sol; io=io)
 
-    res = labelCanonically(typeof(res)(m.inequality) * res)
+    # A finite multiplier can hit vertices used by the square. The ordinary
+    # flag product would discard collisions and may retain the wrong labels.
+    # Contract the already multiplied, unlabelled matrices, including split keys.
+    res = if m.baseModel isa RazborovModel
+        _razborov_gram_sum(T, m.sdpData, sol)
+    else
+        labelCanonically(typeof(res)(m.inequality) * res)
+    end
 
     if io !== nothing
         println(io, "\nQuadratic module result:")

@@ -22,6 +22,39 @@ where $F$, $G_i$, $H_i$ are quantum flags (linear combinations of sub-model dens
 - [Finite + high precision example: Error correcting codes](@ref)
 - [Non-binary example: symmetric functions](@ref)
 
+## Reducing flag blocks by type automorphisms
+
+Set `coherent=true` to reduce the matrices for each type. For example, the
+unrestricted graph problem of order four has two types on a labelled pair.
+Swapping the labels interchanges two of the four possible extensions of
+each pair. Their sum and difference belong to separate blocks.
+
+```julia
+using FlagSOS
+
+T = InducedFlag{Graph,true}
+m = FlagModel{T,9,Rational{Int}}()
+m.objective = -1 * one(T)
+m.onlyFeasibility = true
+block = addRazborovBlock!(m, 4; coherent=true)
+computeSDP!(m)
+standard = buildStandardModel(m)
+@assert sort(collect(values(standard.blockSizes))) == [1, 1, 2, 3, 3]
+```
+
+The original orders are `[2, 4, 4]`. Both models use the same eleven
+four-vertex graphs. For a split type `mu`, the submodel keys are `(mu,i)`.
+If `B = block.blockSymmetry[mu].Q[i]`, then each original coefficient
+matrix `A` contributes `B' * A * B` to this block. A positive semidefinite
+Gram matrix `Y` on the block lifts to `B * Y * B'` on the original rows.
+Sum these lifts over `i` to recover a certificate.
+
+Set the same keyword on [`addInequality_Razborov!`](@ref) to reduce
+multiplier blocks while fixing the labels of the inequality. The keyword
+defaults to `false` on both functions. The standalone
+[`coherentReduction`](@ref) accepts ordered pair relations or permutation
+generators and returns exact integer congruences by default.
+
 ## Reference
 
 ```@index

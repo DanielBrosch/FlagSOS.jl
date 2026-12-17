@@ -185,12 +185,23 @@ function addLasserreBlock!(
     return lM
 end
 
+"""
+    addRazborovBlock!(m, lvl; maxLabels=lvl, maxBlockSize=100_000, maxGraphs=100_000, coherent=false)
+
+Add the flag squares of order `lvl`. With `coherent=true`, further reduce
+each type by its automorphisms using [`coherentReduction`](@ref). This
+preserves the cone and uses integer congruences, also for rational models.
+For a split type `mu`, block keys are `(mu,i)` and the columns of
+`block.blockSymmetry[mu].Q[i]` are combinations of `block.basis[mu]`.
+Unsplit types keep the key `mu`. The size filter applies before reduction.
+"""
 function addRazborovBlock!(
     m::FlagModel{T,N,D},
     lvl::Int;
     maxLabels=lvl,
     maxBlockSize::Real=100_000,
     maxGraphs::Int=100_000,
+    coherent::Bool=false,
 ) where {T<:Flag,N,D}
     rM = RazborovModel{T,N,D}(m)
     push!(m.subModels, rM)
@@ -201,6 +212,7 @@ function addRazborovBlock!(
         maxBlockSize=maxBlockSize,
         maxGraphs=maxGraphs,
         needsSlacks=false,
+        coherent=coherent,
     )
     if res == :limit
         return :limit
@@ -224,14 +236,21 @@ function addInequality!(
     return qM
 end
 
+"""
+    addInequality_Razborov!(m, g, lvl; coherent=false)
+
+Multiply the inequality `g ≥ 0` by Razborov squares fitting in `lvl` vertices.
+Set `coherent=true` to reduce the multiplier blocks, fixing any labels of `g`
+pointwise. This option is independent of the main [`addRazborovBlock!`](@ref).
+"""
 function addInequality_Razborov!(
-    m::FlagModel{T,N,D}, g::QuantumFlag{T,D}, lvl::Int
+    m::FlagModel{T,N,D}, g::QuantumFlag{T,D}, lvl::Int; coherent::Bool=false,
 ) where {T<:Flag,N,D}
     gl = labelCanonically(g)
     k = maximum(size(G) for G in keys(gl.coeff))
 
     rM = RazborovModel{T,N,D}(m)
-    computeRazborovBasis!(rM, lvl - k; needsSlacks=true)
+    computeRazborovBasis!(rM, lvl - k; needsSlacks=true, coherent=coherent)
 
     qM = QuadraticModule{T}(rM, gl)
     push!(m.subModels, qM)
@@ -241,7 +260,8 @@ end
 function addInequality_Razborov!(
     m::FlagModel{InducedFlag{T,UpToIso},N,D},
     g::QuantumFlag{InducedFlag{T,UpToIso},D},
-    lvl::Int,
+    lvl::Int;
+    coherent::Bool=false,
 ) where {T<:Flag,N,D,UpToIso}
     gl = labelCanonically(homogenize(m, g))
 
@@ -250,7 +270,7 @@ function addInequality_Razborov!(
     k = maximum(size(G) for G in keys(gl.coeff))
 
     rM = RazborovModel{InducedFlag{T,UpToIso},N,D}(m)
-    computeRazborovBasis!(rM, lvl - k; needsSlacks=true)
+    computeRazborovBasis!(rM, lvl - k; needsSlacks=true, coherent=coherent)
 
     qM = QuadraticModule{InducedFlag{T,UpToIso}}(rM, gl)
     push!(m.subModels, qM)
@@ -260,7 +280,8 @@ end
 function addInequality_Razborov!(
     m::FlagModel{InducedFlag{T,UpToIso},N,D},
     g::QuantumFlag{PartiallyLabeledFlag{InducedFlag{T,UpToIso}},D},
-    lvl::Int,
+    lvl::Int;
+    coherent::Bool=false,
 ) where {T<:Flag,N,D,UpToIso}
     gl = labelCanonically(homogenize(m, g))
 
@@ -273,7 +294,7 @@ function addInequality_Razborov!(
 
     rM = RazborovModel{PartiallyLabeledFlag{InducedFlag{T,UpToIso}},N,D}(m)
     # @show lvl - (k - size(t))
-    computeRazborovBasis!(rM, lvl - (k - size(t)), t; needsSlacks=true)
+    computeRazborovBasis!(rM, lvl - (k - size(t)), t; needsSlacks=true, coherent=coherent)
 
     # global test = rM
 
@@ -442,7 +463,10 @@ function add_verts(m::FlagModel, G::InducedFlag{T,UpToIso}, n::Int) where {T,UpT
     #     @show vert, res
     #     res = glueFinite(:limit, vert, res; base_model=m)
     # end
-    return glueFinite(:limit, G, one(G); n_outer=n, base_model=m)
+    # Sampling with zero base labels still labels PartiallyLabeledFlag objects.
+    # Forgetting that wrapper can change the canonical ordering (e.g. a Pasch
+    # configuration). Match the unlabelled keys of the coefficient matrices.
+    return labelCanonically(glueFinite(:limit, G, one(G); n_outer=n, base_model=m))
 end
 
 function add_verts(m::FlagModel, G::PartiallyLabeledFlag{T}, n::Int) where {T}
@@ -809,7 +833,7 @@ function verifySOS(m::FlagModel{T,N,D}, sol::Vector; io::IO=stdout) where {T,N,D
     @assert length(sol) == length(m.subModels)
 
     Base.show(io, m)
-    println()
+    println(io)
 
     tmp = labelCanonically(
         sum(verifySOS(m.subModels[i], sol[i]; io=io) for i in 1:length(m.subModels))
@@ -817,6 +841,23 @@ function verifySOS(m::FlagModel{T,N,D}, sol::Vector; io::IO=stdout) where {T,N,D
 
     println(io, "SOS result:")
     println(io, "$(tmp) >= 0")
+
+    m.objective === nothing && return tmp
+    if m.onlyFeasibility && T <: InducedFlag && is_up_to_iso(T)
+        # The unit is a sum of all allowed induced densities. Measure the
+        # coefficient excess on a common order, not against an empty flag.
+        n = max(size(m.objective), size(tmp))
+        target = QuantumFlag{T,Rational{BigInt}}(m.objective)
+        rhs = labelCanonically(add_verts(m, target, n))
+        lhs = labelCanonically(add_verts(m, tmp, n))
+        excess = zero(Rational{BigInt})
+        for G in union(keys(rhs.coeff), keys(lhs.coeff))
+            isAllowed(m, G) || continue
+            excess = max(excess, get(lhs.coeff, G, 0) - get(rhs.coeff, G, 0))
+        end
+        println(io, "Maximum coefficient excess over the target: $excess")
+        return target + excess * one(T)
+    end
 
     err = Rational{BigInt}(0)
     constTerm = Rational{BigInt}(0)

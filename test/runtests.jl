@@ -68,6 +68,10 @@ end
         _include_sandbox("src/RazborovSampling.jl")
     end
 
+    @testset "Coherent reduction" begin
+        _include_sandbox("src/CoherentReduction.jl")
+    end
+
     @testset "Finite equalities" begin
         _include_sandbox("src/FiniteEqualities.jl")
     end
