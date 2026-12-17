@@ -319,7 +319,13 @@ function multiplyPolytabsAndSymmetrize(
 
 
     # @show la, limit
-    (newVariant, fact) = symPolytabloidProduct(sp1.T, sp2.T, la, limit)
+    (newVariant, fact) = try
+        symPolytabloidProduct(sp1.T, sp2.T, la, limit)
+    catch err
+        err isa OverflowError || rethrow()
+        # The coefficients do not fit into Int64, for example for N = 30 and degree 7.
+        symPolytabloidProduct(sp1.T, sp2.T, big.(la), limit)
+    end
     # @show newVariant
 
     combinedOverlaps = Dict{Matrix{Int},D}()
