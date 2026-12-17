@@ -12,20 +12,20 @@ eL = lDigraph(Bool[0 1; 0 0]; n=0) # o -&gt; o
 
 qm2 = FlagSOS.addEquality!(m, e1 - eL, 4);</code></pre><p>Finally, we compute the coefficients of the SDP.</p><pre><code class="language-julia hljs">computeSDP!(m)</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi"><span class="sgr36"><span class="sgr1">[ Info: </span></span>Computing SDP for submodel 1 / 2:
 
- (1 / 12), 21 / 21, total: 21 / 265
-2₁1₁ (2 / 12), 36 / 36, total: 57 / 265
-1₁ (3 / 12), 66 / 66, total: 123 / 265
-3₁1₁ (4 / 12), 1 / 1, total: 124 / 265
-2₁1₂ (5 / 12), 1 / 1, total: 125 / 265
-1₃ (6 / 12), 6 / 6, total: 131 / 265
-3₁ (7 / 12), 15 / 15, total: 146 / 265
-4₁ (8 / 12), 1 / 1, total: 147 / 265
-1₂ (9 / 12), 36 / 36, total: 183 / 265
-2₁ (10 / 12), 78 / 78, total: 261 / 265
-1₄ (11 / 12), 1 / 1, total: 262 / 265
-2₂ (12 / 12), 3 / 3, total: 265 / 265
+4₁ (1 / 12), 1 / 1, total: 1 / 265
+1₄ (2 / 12), 1 / 1, total: 2 / 265
+3₁ (3 / 12), 15 / 15, total: 17 / 265
+1₁ (4 / 12), 66 / 66, total: 83 / 265
+2₁ (5 / 12), 78 / 78, total: 161 / 265
+1₂ (6 / 12), 36 / 36, total: 197 / 265
+ (7 / 12), 21 / 21, total: 218 / 265
+1₃ (8 / 12), 6 / 6, total: 224 / 265
+2₁1₂ (9 / 12), 1 / 1, total: 225 / 265
+2₁1₁ (10 / 12), 36 / 36, total: 261 / 265
+2₂ (11 / 12), 3 / 3, total: 264 / 265
+3₁1₁ (12 / 12), 1 / 1, total: 265 / 265
 <span class="sgr36"><span class="sgr1">[ Info: </span></span>Computing SDP for submodel 2 / 2:</code></pre><h2 id="Solving-the-SDP"><a class="docs-heading-anchor" href="#Solving-the-SDP">Solving the SDP</a><a id="Solving-the-SDP-1"></a><a class="docs-heading-anchor-permalink" href="#Solving-the-SDP" title="Permalink"></a></h2><p>We solve the relaxation using <a href="https://github.com/chriscoey/Hypatia.jl">Hypatia</a>.</p><pre><code class="language-julia hljs">using Hypatia, JuMP
 jm = buildJuMPModel(m)
 set_optimizer(jm.model, Hypatia.Optimizer)
 optimize!(jm.model)
-termination_status(jm.model)</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">OPTIMAL::TerminationStatusCode = 1</code></pre><pre><code class="language-julia hljs">objective_value(jm.model)</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">0.3869094766977795</code></pre><hr/><p><em>This page was generated using <a href="https://github.com/fredrikekre/Literate.jl">Literate.jl</a>.</em></p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../TriangleFreeGraphs/">« Basic example: Mantel&#39;s theorem</a><a class="docs-footer-nextpage" href="../ErrorCorrectingCodes/">Finite + high precision example: Error correcting codes »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Thursday 10 December 2026 14:55">Thursday 10 December 2026</span>. Using Julia version 1.13.5.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
+termination_status(jm.model)</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">OPTIMAL::TerminationStatusCode = 1</code></pre><pre><code class="language-julia hljs">objective_value(jm.model)</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">0.3869094767100766</code></pre><hr/><p><em>This page was generated using <a href="https://github.com/fredrikekre/Literate.jl">Literate.jl</a>.</em></p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../TriangleFreeGraphs/">« Basic example: Mantel&#39;s theorem</a><a class="docs-footer-nextpage" href="../ErrorCorrectingCodes/">Finite + high precision example: Error correcting codes »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Thursday 17 December 2026 14:19">Thursday 17 December 2026</span>. Using Julia version 1.13.5.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
