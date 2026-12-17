@@ -338,6 +338,9 @@ function symPolytabloidProduct(
     # @assert issorted(lambda, rev = true)
     @assert issorted(lambda, lt = (x,y)->x>y)
 
+    # Integer coefficients throw an OverflowError instead of wrapping around.
+    add, mul = T <: Integer ? (Base.checked_add, Base.checked_mul) : (+, *)
+
     function move(A::Matrix{T}, i::Int, j::Int, k::Int, l::Int)
         res = copy(A)
         res[i, j] -= 1
@@ -362,7 +365,7 @@ function symPolytabloidProduct(
         for (A, ca) in As
             for (B, cb) in Bs
                 C = A + B
-                t[C] = get!(t, C, 0) + ca * cb
+                t[C] = add(get!(t, C, 0), mul(ca, cb))
             end
         end
         return t
@@ -398,7 +401,7 @@ function symPolytabloidProduct(
     end
 
     # factor out the size of the column stabilizer
-    fact = prod([factorial(t) for t in conj(t1.part).part])
+    fact = prod([factorial(t) for t in conj(t1.part).part]; init=T <: Integer ? one(T) : 1)
     # fact = prod([factorial(t) for t in conj(t1.part).part])*prod([factorial(t) for t in conj(t2.part).part])
     # @show fact
     for j in (m - 1):-1:1
@@ -414,7 +417,7 @@ function symPolytabloidProduct(
                 for (B, c) in res
                     for nz in findall(!iszero, B[:, j])
                         B2 = move(B, nz, j, nz, s)
-                        res2[B2] = get!(res2, B2, 0) + c * B[nz, j]
+                        res2[B2] = add(get!(res2, B2, 0), mul(c, B[nz, j]))
                     end
                 end
                 res = res2
@@ -434,7 +437,7 @@ function symPolytabloidProduct(
                 for (B, c) in res
                     for nz in findall(!iszero, B[j, :])
                         B2 = move(B, j, nz, s, nz)
-                        res2[B2] = get!(res2, B2, 0) + c * B[j, nz]
+                        res2[B2] = add(get!(res2, B2, 0), mul(c, B[j, nz]))
                     end
                 end
                 res = res2
