@@ -55,6 +55,46 @@ defaults to `false` on both functions. The standalone
 [`coherentReduction`](@ref) accepts ordered pair relations or permutation
 generators and returns exact integer congruences by default.
 
+## Colour symmetry for diagonal Ramsey numbers
+
+A complete two-colouring up to a global colour exchange can be encoded by
+`InducedFlag{EdgeColoredGraph{2,true},true}`. Forbid the uncoloured pair
+(zero) and one monochromatic clique. The latter excludes both colours.
+Use `antisymmetric=true` to preserve the strength of the ordinary unweighted
+Razborov blocks at the same level. For example, the following model proves
+that every two-colouring of the edges of a six-vertex clique contains a
+monochromatic triangle.
+
+```julia
+using FlagSOS, LinearAlgebra
+
+T = InducedFlag{EdgeColoredGraph{2,true},true}
+m = FlagModel{T,6,Rational{Int}}()
+m.objective = -1 * one(T)
+m.onlyFeasibility = true
+addForbiddenFlag!(m, T(zeros(Int, 2, 2)))
+addForbiddenFlag!(m, T(ones(Int, 3, 3) - I))
+b = addRazborovBlock!(m, 3; coherent=true, antisymmetric=true)
+computeSDP!(m)
+mu = only(keys(b.basis))
+standard = buildStandardModel(m)
+H = only(standard.vars)
+@assert only(standard.blocks[(1, (mu, 0))][H]) == -1//15
+```
+
+The colourblind square has coefficient one on the only allowed triangle.
+The extra square of the difference of the two rooted edge densities has
+coefficient `-1//15`. Its Gram multiplier 15 gives the target `-1` exactly.
+
+With at least two labels, the colour of the first pair distinguishes the
+two classes. With zero or one label the colourblind flags retain the sums
+of complementary ordinary rows. Each distinct two-element orbit also gives
+one difference. All differences for the type share a single PSD block,
+keyed by `(mu, 0)`. Its rows are in `b.blockSymmetry[mu].antisymmetric`.
+Products use the same choice of colours in both factors, so the final
+coefficients are independent of that choice. The default
+`antisymmetric=false` keeps just the colourblind flags.
+
 ## Reference
 
 ```@index

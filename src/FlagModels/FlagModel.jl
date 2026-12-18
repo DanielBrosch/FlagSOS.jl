@@ -186,7 +186,7 @@ function addLasserreBlock!(
 end
 
 """
-    addRazborovBlock!(m, lvl; maxLabels=lvl, maxBlockSize=100_000, maxGraphs=100_000, coherent=false)
+    addRazborovBlock!(m, lvl; maxLabels=lvl, maxBlockSize=100_000, maxGraphs=100_000, coherent=false, antisymmetric=false)
 
 Add the flag squares of order `lvl`. With `coherent=true`, further reduce
 each type by its automorphisms using [`coherentReduction`](@ref). This
@@ -194,6 +194,13 @@ preserves the cone and uses integer congruences, also for rational models.
 For a split type `mu`, block keys are `(mu,i)` and the columns of
 `block.blockSymmetry[mu].Q[i]` are combinations of `block.basis[mu]`.
 Unsplit types keep the key `mu`. The size filter applies before reduction.
+
+For complete two-colourings in `InducedFlag{EdgeColoredGraph{2,true},true}`,
+forbid the uncoloured pair and pass `antisymmetric=true` to retain the
+ordinary flag squares that change sign before squaring under colour exchange.
+This adds at most one block, keyed by `(mu,0)`, on zero or one label.
+`block.blockSymmetry[mu].antisymmetric` gives its signed ordinary graph rows.
+The option is independent of `coherent` and defaults to `false`.
 """
 function addRazborovBlock!(
     m::FlagModel{T,N,D},
@@ -202,9 +209,9 @@ function addRazborovBlock!(
     maxBlockSize::Real=100_000,
     maxGraphs::Int=100_000,
     coherent::Bool=false,
+    antisymmetric::Bool=false,
 ) where {T<:Flag,N,D}
     rM = RazborovModel{T,N,D}(m)
-    push!(m.subModels, rM)
     res = computeRazborovBasis!(
         rM,
         lvl;
@@ -213,11 +220,13 @@ function addRazborovBlock!(
         maxGraphs=maxGraphs,
         needsSlacks=false,
         coherent=coherent,
+        antisymmetric=antisymmetric,
     )
     if res == :limit
         return :limit
     end
 
+    push!(m.subModels, rM)
     return rM
 end
 

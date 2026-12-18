@@ -16,6 +16,7 @@ end
 
 include("../utils/RegularRepresentation.jl")
 include("../utils/CoherentReduction.jl")
+include("ColorSwap.jl")
 
 """
     RazborovModel{T<:Flag, N, D} <: AbstractFlagModel{T, N, D}
@@ -78,6 +79,8 @@ function modelSize(m::RazborovModel)
         else
             tmp = vcat(tmp, length(b))
         end
+        sym = m.blockSymmetry[mu]
+        haskey(sym, :antisymmetric) && push!(tmp, length(sym.antisymmetric))
     end
     tmp = vcat(tmp, [1 for _ in m.quotient])
     return Partition(tmp)
@@ -95,6 +98,8 @@ function modelBlockSizes(m::RazborovModel)
         else
             res[mu] = length(b)
         end
+        sym = m.blockSymmetry[mu]
+        haskey(sym, :antisymmetric) && (res[(mu, 0)] = length(sym.antisymmetric))
     end
 
     for (i, F) in enumerate(m.quotient)
@@ -188,7 +193,9 @@ function computeRazborovBasis!(
     maxGraphs::Int=100_000,
     needsSlacks=false,
     coherent::Bool=false,
+    antisymmetric::Bool=false,
 ) where {T<:Flag,N,D}
+    antisymmetric && _check_color_swap(T, M.parentModel)
     M.lvl = n
     razborovBasis = computeUnreducedRazborovBasis(
         M, n, maxLabels, base_type; maxGraphs=maxGraphs, needsSlacks=needsSlacks
@@ -381,6 +388,14 @@ function computeRazborovBasis!(
 
     # @info "Computing regular representation, if advantageous"
 
+    if antisymmetric
+        for (mu, B) in reducedBasis
+            size(mu) <= 1 || continue
+            rows = _color_differences(B)
+            isempty(rows) && continue
+            M.blockSymmetry[mu] = merge(M.blockSymmetry[mu], (antisymmetric=rows,))
+        end
+    end
     M.basis = reducedBasis
     return reducedBasis#, blockSizes
 end
@@ -616,6 +631,12 @@ function computeSDP!(
         end
     end
 
+    for mu in keys(m.basis)
+        sym = m.blockSymmetry[mu]
+        if haskey(sym, :antisymmetric)
+            _color_difference_products!(sdpData, mu, sym.antisymmetric, population, D)
+        end
+    end
     m.sdpData = sdpData
 
     if isInducedFlag(T)# <: InducedFlag
@@ -970,6 +991,9 @@ end
 # the fixed-order scaling for densities indexed up to isomorphism.
 function _razborov_rows(m::RazborovModel{T}, key) where {T}
     mu = key isa Tuple ? first(key) : key
+    if key isa Tuple && last(key) == 0
+        return m.blockSymmetry[mu].antisymmetric
+    end
     rows = m.basis[mu]
     if isInducedFlag(T) && is_up_to_iso(T)
         rows = [up_to_iso_fact(F) * F for F in rows]

@@ -70,6 +70,7 @@ end
 
     @testset "Coherent reduction" begin
         _include_sandbox("src/CoherentReduction.jl")
+        _include_sandbox("src/ColorSwap.jl")
     end
 
     @testset "Finite equalities" begin
