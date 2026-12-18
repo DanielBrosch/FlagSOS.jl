@@ -1,6 +1,6 @@
 name = "FlagSOS"
 uuid = "78b365f2-6d95-4275-8db6-8dceb35a712b"
-version = "0.2.0"
+version = "0.2.1"
 authors = ["Daniel Brosch <73886037+DanielBrosch@users.noreply.github.com> and contributors"]
 
 [deps]
